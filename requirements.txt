@@ -1,0 +1,5 @@
+﻿customtkinter>=5.2.2
+psutil>=5.9.8
+pystray>=0.19.5
+pillow>=10.2.0
+pyinstaller>=6.5.0
