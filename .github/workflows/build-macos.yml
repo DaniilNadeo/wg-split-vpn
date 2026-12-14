@@ -1,0 +1,92 @@
+﻿name: Build macOS DMG
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app.py"
+      - "requirements.txt"
+      - ".github/workflows/build-macos.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: AppleSilicon
+            runner: macos-latest
+            sb_arch: darwin-arm64
+          - arch: Intel
+            runner: macos-15-intel
+            sb_arch: darwin-amd64
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyobjc-framework-Cocoa
+
+      - name: Download latest sing-box for ${{ matrix.sb_arch }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/SagerNet/sing-box/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].endswith('${{ matrix.sb_arch }}.tar.gz') and 'legacy' not in a['name']))")
+          echo "Downloading $URL"
+          curl -sL "$URL" -o sing-box.tar.gz
+          tar -xzf sing-box.tar.gz
+          SB_BIN=$(find . -maxdepth 2 -type f -name "sing-box" | head -n 1)
+          cp "$SB_BIN" ./sing-box
+          chmod +x ./sing-box
+
+      - name: Generate macOS .icns icon
+        run: |
+          python -c "import app; app.create_app_logo(512).save('app.icns', format='ICNS')"
+
+      - name: Build .app bundle with PyInstaller
+        run: |
+          python -m PyInstaller --noconfirm --onedir --windowed \
+            --icon "app.icns" \
+            --name "WG Split VPN" \
+            --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn" \
+            --collect-all customtkinter \
+            --add-binary "sing-box:." \
+            --add-data "app.icns:." \
+            app.py
+          codesign --force --deep --sign - "dist/WG Split VPN.app"
+
+      - name: Package DMG
+        run: |
+          mkdir -p dmg_stage
+          cp -R "dist/WG Split VPN.app" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "WG Split VPN" -srcfolder dmg_stage -ov -format UDZO "WG-Split-VPN-macOS-${{ matrix.arch }}.dmg"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WG-Split-VPN-macOS-${{ matrix.arch }}
+          path: WG-Split-VPN-macOS-${{ matrix.arch }}.dmg
+
+      - name: Attach DMG to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: WG-Split-VPN-macOS-${{ matrix.arch }}.dmg

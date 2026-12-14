@@ -3,6 +3,7 @@ import ctypes
 import ipaddress
 import json
 import os
+import plistlib
 import random
 import re
 import shutil
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.request
 from pathlib import Path
@@ -21,7 +23,16 @@ import psutil
 import pystray
 from PIL import Image, ImageDraw
 
-APPDATA_ROOT = Path(os.environ.get("APPDATA", str(Path.home()))) / "WGSplitVPN"
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+if IS_MAC:
+    APPDATA_ROOT = Path.home() / "Library" / "Application Support" / "WGSplitVPN"
+    CONFIG_DIR_DISPLAY = "~/Library/Application Support/WGSplitVPN"
+else:
+    APPDATA_ROOT = Path(os.environ.get("APPDATA", str(Path.home()))) / "WGSplitVPN"
+    CONFIG_DIR_DISPLAY = "%APPDATA%\\WGSplitVPN"
+
 APPDATA_ROOT.mkdir(parents=True, exist_ok=True)
 
 PROFILES_DIR = APPDATA_ROOT / "profiles"
@@ -30,6 +41,10 @@ PROFILES_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = APPDATA_ROOT / "state.json"
 LEGACY_CONF_FILE = APPDATA_ROOT / "profile.conf"
 GENERATED_CONFIG = APPDATA_ROOT / "singbox_runtime.json"
+MAC_CORE_LOG = Path("/tmp/wgsplit_singbox.log")
+MAC_PLIST_PATH = (
+    Path.home() / "Library" / "LaunchAgents" / "com.daniilnadeo.wgsplitvpn.plist"
+)
 
 PROBE_SOCKS_PORT = 10809
 IPC_PORT = 48921
@@ -55,18 +70,32 @@ else:
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
-QUICK_PRESETS_ROW1 = [
-    ("Chrome", "chrome.exe"),
-    ("Edge", "msedge.exe"),
-    ("Firefox", "firefox.exe"),
-    ("Yandex", "browser.exe"),
-]
-QUICK_PRESETS_ROW2 = [
-    ("Brave", "brave.exe"),
-    ("Telegram", "Telegram.exe"),
-    ("Discord", "Discord.exe"),
-    ("Steam", "steam.exe"),
-]
+if IS_MAC:
+    QUICK_PRESETS_ROW1 = [
+        ("Chrome", "/Applications/Google Chrome.app"),
+        ("Safari", "/Applications/Safari.app"),
+        ("Firefox", "/Applications/Firefox.app"),
+        ("Yandex", "/Applications/Yandex.app"),
+    ]
+    QUICK_PRESETS_ROW2 = [
+        ("Brave", "/Applications/Brave Browser.app"),
+        ("Telegram", "/Applications/Telegram.app"),
+        ("Discord", "/Applications/Discord.app"),
+        ("Steam", "/Applications/Steam.app"),
+    ]
+else:
+    QUICK_PRESETS_ROW1 = [
+        ("Chrome", "chrome.exe"),
+        ("Edge", "msedge.exe"),
+        ("Firefox", "firefox.exe"),
+        ("Yandex", "browser.exe"),
+    ]
+    QUICK_PRESETS_ROW2 = [
+        ("Brave", "brave.exe"),
+        ("Telegram", "Telegram.exe"),
+        ("Discord", "Discord.exe"),
+        ("Steam", "steam.exe"),
+    ]
 
 DOMAIN_PRESETS = [
     ("RU / CIS (.ru, .рф)", ".ru, .рф"),
@@ -117,24 +146,28 @@ TRANSLATIONS = {
         "apps_hint_inc": "Selected apps use VPN (all other traffic goes direct):",
         "apps_hint_exc": "Selected apps bypass VPN directly (all other traffic uses VPN):",
         "apps_hint_all": "All Traffic mode is active (switch to Include/Exclude to filter apps):",
-        "apps_placeholder": "Process name (e.g. chrome.exe, steam.exe)...",
+        "apps_placeholder": "App or process (e.g. Safari.app, Telegram)..."
+        if IS_MAC
+        else "Process name (e.g. chrome.exe, steam.exe)...",
         "add_btn": "Add",
         "pick_proc_btn": "Running processes...",
-        "pick_exe_btn": "Browse .exe...",
+        "pick_exe_btn": "Browse .app..." if IS_MAC else "Browse .exe...",
         "apps_empty": "List is empty — add an app above.",
         "badge_vpn": "VPN",
         "badge_direct": "DIRECT",
         "set_startup_hdr": "Startup & Window Behavior",
-        "chk_autostart": "Launch at Windows startup (minimized to tray)",
+        "chk_autostart": "Launch at macOS login (minimized to menu bar)"
+        if IS_MAC
+        else "Launch at Windows startup (minimized to tray)",
         "chk_autoconnect": "Auto-connect when app starts",
         "close_lbl": "Close button (✕) action:",
-        "close_tray": "Minimize to tray",
+        "close_tray": "Minimize to menu bar" if IS_MAC else "Minimize to tray",
         "close_exit": "Exit app",
         "set_net_hdr": "Smart Routing & Network",
         "chk_bypass_local": "Bypass local / regional domains (Direct)",
         "domains_placeholder": "Domain suffixes (e.g. .ru, .рф, .local)",
         "chk_quic": "Block QUIC (UDP 443) for reliable YouTube & video",
-        "open_dir_btn": "Open profiles & config folder (%APPDATA%\\WGSplitVPN)",
+        "open_dir_btn": f"Open profiles & config folder ({CONFIG_DIR_DISPLAY})",
         "log_hdr": "sing-box core diagnostic log",
         "copy_log_btn": "Copy log",
         "clear_log_btn": "Clear",
@@ -155,7 +188,7 @@ TRANSLATIONS = {
         "err_no_apps_t": "No apps selected",
         "err_no_apps": "Add at least one app in the Apps tab or switch to All Traffic mode.",
         "err_sb_t": "sing-box missing",
-        "err_sb": "sing-box.exe was not found in the application directory.",
+        "err_sb": "sing-box binary was not found in the application bundle.",
     },
     "ru": {
         "nav_home": "Главная",
@@ -194,24 +227,28 @@ TRANSLATIONS = {
         "apps_hint_inc": "Выбранные приложения идут через VPN (остальные напрямую):",
         "apps_hint_exc": "Выбранные приложения идут напрямую (всё остальное через VPN):",
         "apps_hint_all": "Включён режим «Весь трафик» (выберите фильтр на Главной):",
-        "apps_placeholder": "Имя процесса (например, chrome.exe, steam.exe)...",
+        "apps_placeholder": "Программа или процесс (например, Safari.app, Telegram)..."
+        if IS_MAC
+        else "Имя процесса (например, chrome.exe, steam.exe)...",
         "add_btn": "Добавить",
         "pick_proc_btn": "Из процессов...",
-        "pick_exe_btn": "Выбрать .exe...",
+        "pick_exe_btn": "Выбрать .app..." if IS_MAC else "Выбрать .exe...",
         "apps_empty": "Список пуст — добавьте приложение выше.",
         "badge_vpn": "VPN",
         "badge_direct": "ПРЯМОЙ",
         "set_startup_hdr": "Запуск и поведение окна",
-        "chk_autostart": "Запускать вместе с Windows (свёрнутым в трей)",
+        "chk_autostart": "Запускать при входе в macOS (свёрнутым в меню-бар)"
+        if IS_MAC
+        else "Запускать вместе с Windows (свёрнутым в трей)",
         "chk_autoconnect": "Автоматически подключаться при запуске",
         "close_lbl": "При нажатии на крестик (✕):",
-        "close_tray": "Сворачивать в трей",
+        "close_tray": "Сворачивать в меню-бар" if IS_MAC else "Сворачивать в трей",
         "close_exit": "Закрывать программу",
         "set_net_hdr": "Умная маршрутизация и сеть",
         "chk_bypass_local": "Пускать локальные домены напрямую (мимо VPN)",
         "domains_placeholder": "Доменные зоны (например, .ru, .рф, .local)",
         "chk_quic": "Блокировать QUIC (UDP 443) для стабильного YouTube",
-        "open_dir_btn": "Открыть папку профилей и настроек (%APPDATA%\\WGSplitVPN)",
+        "open_dir_btn": f"Открыть папку профилей и настроек ({CONFIG_DIR_DISPLAY})",
         "log_hdr": "Технический лог ядра sing-box",
         "copy_log_btn": "Копировать лог",
         "clear_log_btn": "Очистить",
@@ -232,19 +269,23 @@ TRANSLATIONS = {
         "err_no_apps_t": "Нет приложений",
         "err_no_apps": "Добавьте хотя бы одно приложение во вкладке «Приложения» или выберите «Весь трафик».",
         "err_sb_t": "sing-box не найден",
-        "err_sb": "Не найден бинарник sing-box.exe.",
+        "err_sb": "Не найден бинарник sing-box.",
     },
 }
 
 
 def detect_default_language() -> str:
-    if os.name == "nt":
+    if IS_WIN:
         try:
             lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
             if (lang_id & 0x3FF) == 0x19:
                 return "ru"
         except Exception:
             pass
+    else:
+        lang_env = (os.environ.get("LANG") or os.environ.get("LC_ALL") or "").lower()
+        if lang_env.startswith("ru"):
+            return "ru"
     return "en"
 
 
@@ -264,8 +305,29 @@ def parse_domain_suffixes(raw_str: str) -> list[str]:
     return result
 
 
+def _sh_quote(val: str) -> str:
+    return "'" + val.replace("'", "'\\''") + "'"
+
+
+def _run_mac_admin_shell(shell_cmd: str) -> tuple[bool, str]:
+    """Выполняет shell-команду с запросом пароля / Touch ID на macOS."""
+    escaped = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+    script = f'do shell script "{escaped}" with administrator privileges'
+    try:
+        res = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            return True, res.stdout.strip()
+        return False, (res.stderr or res.stdout or "Authorization cancelled").strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
 def set_windows_app_id() -> None:
-    if os.name == "nt":
+    if IS_WIN:
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
                 "WGSplitVPN.Client.Desktop"
@@ -275,8 +337,7 @@ def set_windows_app_id() -> None:
 
 
 def apply_sharp_win32_icon(window: tk.Misc, ico_path: str) -> None:
-    """Устанавливает нативные иконки точного размера на окно Win32 без мыла."""
-    if os.name != "nt" or not ico_path:
+    if not IS_WIN or not ico_path:
         return
     try:
         user32 = ctypes.windll.user32
@@ -341,7 +402,7 @@ def notify_existing_instance() -> bool:
 
 
 def is_admin() -> bool:
-    if os.name == "nt":
+    if IS_WIN:
         try:
             return bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
@@ -350,7 +411,7 @@ def is_admin() -> bool:
 
 
 def register_elevated_task() -> bool:
-    if os.name != "nt" or not is_admin():
+    if not IS_WIN or not is_admin():
         return False
     try:
         if getattr(sys, "frozen", False):
@@ -385,7 +446,7 @@ def register_elevated_task() -> bool:
 
 
 def trigger_elevated_task() -> bool:
-    if os.name != "nt":
+    if not IS_WIN:
         return False
     try:
         res = subprocess.run(
@@ -399,7 +460,7 @@ def trigger_elevated_task() -> bool:
 
 
 def elevate_silently_or_prompt() -> None:
-    if os.name != "nt" or is_admin():
+    if not IS_WIN or is_admin():
         return
     if "--elevated" not in sys.argv and trigger_elevated_task():
         sys.exit(0)
@@ -415,7 +476,9 @@ def elevate_silently_or_prompt() -> None:
 
 
 def is_autostart_enabled() -> bool:
-    if os.name != "nt":
+    if IS_MAC:
+        return MAC_PLIST_PATH.is_file()
+    if not IS_WIN:
         return False
     try:
         res = subprocess.run(
@@ -429,8 +492,31 @@ def is_autostart_enabled() -> bool:
 
 
 def set_autostart(enabled: bool) -> tuple[bool, str]:
-    if os.name != "nt":
-        return False, "Supported on Windows only."
+    if IS_MAC:
+        try:
+            if enabled:
+                MAC_PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+                prog_args = (
+                    [str(EXE_PATH), "--minimized"]
+                    if getattr(sys, "frozen", False)
+                    else [sys.executable, str(EXE_PATH), "--minimized"]
+                )
+                plist_data = {
+                    "Label": "com.daniilnadeo.wgsplitvpn",
+                    "ProgramArguments": prog_args,
+                    "RunAtLoad": True,
+                }
+                with open(MAC_PLIST_PATH, "wb") as fp:
+                    plistlib.dump(plist_data, fp)
+                return True, "LaunchAgent enabled."
+            else:
+                MAC_PLIST_PATH.unlink(missing_ok=True)
+                return True, "LaunchAgent disabled."
+        except Exception as exc:
+            return False, str(exc)
+
+    if not IS_WIN:
+        return False, "Unsupported OS."
     try:
         if enabled:
             if getattr(sys, "frozen", False):
@@ -524,10 +610,12 @@ def create_app_logo(size: int = 64, active: Optional[bool] = None) -> Image.Imag
 
 
 def find_singbox_binary() -> Optional[str]:
-    bin_name = "sing-box.exe" if os.name == "nt" else "sing-box"
+    bin_name = "sing-box.exe" if IS_WIN else "sing-box"
     candidates = [
         EXE_PATH.parent / bin_name,
         EXE_PATH.parent / "_internal" / bin_name,
+        EXE_PATH.parent.parent / "Resources" / bin_name,
+        EXE_PATH.parent.parent / "Frameworks" / bin_name,
         BUNDLE_DIR / bin_name,
         APPDATA_ROOT / bin_name,
         shutil.which("sing-box"),
@@ -658,6 +746,29 @@ def parse_wg_conf(conf_text: str) -> dict:
     }
 
 
+def _split_mac_targets(targets: list[str]) -> tuple[list[str], list[str]]:
+    """Разделяет цели на имена процессов и regex-пути для .app бандлов macOS."""
+    proc_names: list[str] = []
+    path_regexes: list[str] = []
+    for item in targets:
+        clean = item.strip()
+        if not clean:
+            continue
+        if clean.endswith(".app") or ".app/" in clean:
+            base = clean.split(".app/", 1)[0]
+            if not base.endswith(".app"):
+                base += ".app"
+            if base.startswith("/"):
+                path_regexes.append(f"^{re.escape(base)}/")
+            else:
+                path_regexes.append(f"^.*/{re.escape(base)}/")
+        elif clean.startswith("/"):
+            path_regexes.append(f"^{re.escape(clean)}$")
+        else:
+            proc_names.append(clean)
+    return proc_names, path_regexes
+
+
 def build_singbox_config(
     wg: dict,
     target_processes: list[str],
@@ -672,7 +783,12 @@ def build_singbox_config(
         if has_ipv6
         else ["172.19.0.1/30"]
     )
-    tun_iface_name = f"wg-tun-{random.randint(1000, 9999)}"
+    # macOS требует имя интерфейса строго по маске utun[0-9]+
+    tun_iface_name = (
+        f"utun{random.randint(10, 99)}"
+        if IS_MAC
+        else f"wg-tun-{random.randint(1000, 9999)}"
+    )
 
     peer_obj: dict = {
         "address": wg["server"],
@@ -699,6 +815,20 @@ def build_singbox_config(
             }
         )
 
+    mac_names, mac_regexes = (
+        _split_mac_targets(target_processes) if IS_MAC else (target_processes, [])
+    )
+
+    def _append_target_rules(extra_fields: dict):
+        if mac_names:
+            rule = {"process_name": mac_names}
+            rule.update(extra_fields)
+            route_rules.append(rule)
+        if mac_regexes:
+            rule = {"process_path_regex": mac_regexes}
+            rule.update(extra_fields)
+            route_rules.append(rule)
+
     if routing_mode == "all":
         if not has_ipv6:
             route_rules.append({"ip_cidr": ["::/0"], "action": "reject"})
@@ -706,43 +836,18 @@ def build_singbox_config(
             route_rules.append({"network": ["udp"], "port": [443], "action": "reject"})
         route_final = "wg-out"
     elif routing_mode == "exclude":
-        if target_processes:
-            route_rules.append(
-                {
-                    "process_name": target_processes,
-                    "outbound": "direct",
-                }
-            )
+        _append_target_rules({"outbound": "direct"})
         if not has_ipv6:
             route_rules.append({"ip_cidr": ["::/0"], "action": "reject"})
         if block_quic:
             route_rules.append({"network": ["udp"], "port": [443], "action": "reject"})
         route_final = "wg-out"
     else:
-        if target_processes:
-            if not has_ipv6:
-                route_rules.append(
-                    {
-                        "process_name": target_processes,
-                        "ip_cidr": ["::/0"],
-                        "action": "reject",
-                    }
-                )
-            if block_quic:
-                route_rules.append(
-                    {
-                        "process_name": target_processes,
-                        "network": ["udp"],
-                        "port": [443],
-                        "action": "reject",
-                    }
-                )
-            route_rules.append(
-                {
-                    "process_name": target_processes,
-                    "outbound": "wg-out",
-                }
-            )
+        if not has_ipv6:
+            _append_target_rules({"ip_cidr": ["::/0"], "action": "reject"})
+        if block_quic:
+            _append_target_rules({"network": ["udp"], "port": [443], "action": "reject"})
+        _append_target_rules({"outbound": "wg-out"})
         route_final = "direct"
 
     dns_rules = (
@@ -782,7 +887,7 @@ def build_singbox_config(
                 "address": tun_addresses,
                 "mtu": wg["mtu"],
                 "auto_route": True,
-                "strict_route": True,
+                "strict_route": (not IS_MAC),
                 "stack": "gvisor",
             },
             {
@@ -974,10 +1079,13 @@ class WireGuardSplitApp(ctk.CTk):
         self.lang: str = detect_default_language()
         self.active_tab: str = "home"
         self.proc: Optional[subprocess.Popen] = None
+        self.mac_sb_pid: Optional[int] = None
         self.wg_data: Optional[dict] = None
         self.profile_name: str = ""
         self.available_profiles: list[str] = []
-        self.selected_apps: list[str] = ["chrome.exe"]
+        self.selected_apps: list[str] = (
+            ["/Applications/Google Chrome.app"] if IS_MAC else ["chrome.exe"]
+        )
         self.routing_mode: str = "include"
         self.block_quic_var = ctk.BooleanVar(value=True)
         self.bypass_local_var = ctk.BooleanVar(value=(self.lang == "ru"))
@@ -992,6 +1100,7 @@ class WireGuardSplitApp(ctk.CTk):
         self._ipc_server: Optional[socket.socket] = None
         self._last_ip_state: tuple[str, dict, str] = ("ip_hint", {}, "#94a3b8")
 
+        self._bind_macos_shortcuts()
         self._start_ipc_listener()
         self._load_state()
         self._migrate_legacy_profile()
@@ -1014,10 +1123,26 @@ class WireGuardSplitApp(ctk.CTk):
         atexit.register(self.stop_vpn)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    def _bind_macos_shortcuts(self):
+        if not IS_MAC:
+            return
+        try:
+            self.createcommand("tk::mac::ReopenApplication", self._restore_window)
+            for cls in ("Entry", "Text"):
+                self.bind_class(cls, "<Command-c>", lambda e: e.widget.event_generate("<<Copy>>"))
+                self.bind_class(cls, "<Command-v>", lambda e: e.widget.event_generate("<<Paste>>"))
+                self.bind_class(cls, "<Command-x>", lambda e: e.widget.event_generate("<<Cut>>"))
+                self.bind_class(cls, "<Command-a>", lambda e: e.widget.event_generate("<<SelectAll>>"))
+        except Exception:
+            pass
+
     def _migrate_legacy_profile(self):
-        """Переносит одиночный profile.conf в папку profiles/ при обновлении с прошлых версий."""
         if LEGACY_CONF_FILE.is_file() and not any(PROFILES_DIR.glob("*.conf")):
-            target_name = self.profile_name if self.profile_name.endswith(".conf") else "profile.conf"
+            target_name = (
+                self.profile_name
+                if self.profile_name.endswith(".conf")
+                else "profile.conf"
+            )
             try:
                 shutil.copy2(LEGACY_CONF_FILE, PROFILES_DIR / target_name)
                 self.profile_name = target_name
@@ -1074,13 +1199,26 @@ class WireGuardSplitApp(ctk.CTk):
     def _apply_window_icon(self):
         try:
             ico_path = find_ico_file()
-            if ico_path and os.name == "nt":
+            if ico_path and IS_WIN:
                 self.iconbitmap(ico_path)
                 apply_sharp_win32_icon(self, ico_path)
         except Exception:
             pass
 
     def _is_vpn_active(self) -> bool:
+        if IS_MAC:
+            if not self.mac_sb_pid:
+                return False
+            try:
+                os.kill(self.mac_sb_pid, 0)
+                return True
+            except PermissionError:
+                return True
+            except ProcessLookupError:
+                self.mac_sb_pid = None
+                return False
+            except Exception:
+                return False
         return bool(self.proc and self.proc.poll() is None)
 
     def _setup_tray_icon(self):
@@ -1201,7 +1339,7 @@ class WireGuardSplitApp(ctk.CTk):
         )
 
     def _build_ui(self):
-        if not is_admin():
+        if IS_WIN and not is_admin():
             self.admin_banner = ctk.CTkFrame(
                 self, fg_color="#4c1d1d", corner_radius=12
             )
@@ -1210,20 +1348,18 @@ class WireGuardSplitApp(ctk.CTk):
                 self.admin_banner, text="", text_color="#fecaca"
             )
             self.admin_lbl.pack(side="left", padx=12, pady=6)
-            if os.name == "nt":
-                self.admin_btn = ctk.CTkButton(
-                    self.admin_banner,
-                    text="",
-                    width=115,
-                    height=26,
-                    corner_radius=13,
-                    fg_color="#dc2626",
-                    hover_color="#b91c1c",
-                    command=elevate_silently_or_prompt,
-                )
-                self.admin_btn.pack(side="right", padx=12, pady=5)
+            self.admin_btn = ctk.CTkButton(
+                self.admin_banner,
+                text="",
+                width=115,
+                height=26,
+                corner_radius=13,
+                fg_color="#dc2626",
+                hover_color="#b91c1c",
+                command=elevate_silently_or_prompt,
+            )
+            self.admin_btn.pack(side="right", padx=12, pady=5)
 
-        # ==================== ВЕРХНЯЯ ПАНЕЛЬ НАВИГАЦИИ ====================
         topbar = tk.Frame(self, bg=BG_ROOT)
         topbar.pack(fill="x", padx=16, pady=(12, 8))
 
@@ -1259,7 +1395,6 @@ class WireGuardSplitApp(ctk.CTk):
         )
         self.lang_btn.pack(side="right")
 
-        # Прозрачный контейнер без лишней рамки за кнопками
         nav_box = tk.Frame(topbar, bg=BG_ROOT)
         nav_box.pack(side="right", padx=(0, 8))
 
@@ -1282,7 +1417,6 @@ class WireGuardSplitApp(ctk.CTk):
             btn.pack(side="left", padx=2)
             self.nav_buttons[tab_id] = btn
 
-        # ==================== КОНТЕЙНЕР СТРАНИЦ ====================
         self.pages_container = tk.Frame(self, bg=BG_ROOT)
         self.pages_container.pack(fill="both", expand=True, padx=16, pady=(2, 16))
 
@@ -1361,7 +1495,6 @@ class WireGuardSplitApp(ctk.CTk):
         )
         self.server_label.pack(side="right")
 
-        # Строка выбора профиля (.conf), добавления и удаления
         prof_row = tk.Frame(hero_card, bg=BG_CARD)
         prof_row.pack(fill="x", padx=16, pady=(2, 14))
 
@@ -1983,7 +2116,9 @@ class WireGuardSplitApp(ctk.CTk):
                 text=f"{parsed['server']}:{parsed['server_port']}"
             )
             self._save_state()
-            self._log(f"[GUI] Active profile: {name} ({parsed['server']}:{parsed['server_port']})")
+            self._log(
+                f"[GUI] Active profile: {name} ({parsed['server']}:{parsed['server_port']})"
+            )
             if restart_if_active and self._is_vpn_active():
                 self.stop_vpn()
                 self.after(150, self.start_vpn)
@@ -1995,7 +2130,10 @@ class WireGuardSplitApp(ctk.CTk):
             return False
 
     def _on_profile_selected(self, selected_name: str):
-        if selected_name in self.available_profiles and selected_name != self.profile_name:
+        if (
+            selected_name in self.available_profiles
+            and selected_name != self.profile_name
+        ):
             self._activate_profile(
                 selected_name, silent=False, restart_if_active=True
             )
@@ -2074,8 +2212,10 @@ class WireGuardSplitApp(ctk.CTk):
         self.domains_entry.configure(state=st)
 
     def _open_appdata_folder(self):
-        if os.name == "nt":
+        if IS_WIN:
             os.startfile(str(APPDATA_ROOT))
+        elif IS_MAC:
+            subprocess.Popen(["open", str(APPDATA_ROOT)])
 
     def _on_autostart_toggle(self):
         desired = self.autostart_var.get()
@@ -2139,6 +2279,11 @@ class WireGuardSplitApp(ctk.CTk):
                 text=self._tr("apps_hint_inc"), text_color="#34d399"
             )
 
+    def _display_app_label(self, raw_target: str) -> str:
+        if raw_target.startswith("/"):
+            return Path(raw_target).name
+        return raw_target
+
     def _update_apps_summary(self):
         self._sync_apps_direction_ui()
         if self.routing_mode == "all":
@@ -2151,7 +2296,9 @@ class WireGuardSplitApp(ctk.CTk):
 
         self.edit_apps_btn.configure(state="normal")
         count = len(self.selected_apps)
-        preview = ", ".join(self.selected_apps[:3])
+        preview = ", ".join(
+            self._display_app_label(x) for x in self.selected_apps[:3]
+        )
         extra = f" +{count - 3}" if count > 3 else ""
 
         if self.routing_mode == "exclude":
@@ -2204,7 +2351,7 @@ class WireGuardSplitApp(ctk.CTk):
         clean = proc_name.strip()
         if not clean:
             return
-        if os.name == "nt" and "." not in clean:
+        if IS_WIN and "." not in clean:
             clean += ".exe"
         if clean not in self.selected_apps:
             self.selected_apps.append(clean)
@@ -2218,12 +2365,20 @@ class WireGuardSplitApp(ctk.CTk):
             self.manual_entry.delete(0, "end")
 
     def _pick_exe_file(self):
-        path = filedialog.askopenfilename(
-            title="Select executable",
-            filetypes=[("Executable", "*.exe"), ("All Files", "*.*")],
-        )
-        if path:
-            self._add_app(Path(path).name)
+        if IS_MAC:
+            path = filedialog.askdirectory(
+                title="Select .app application",
+                initialdir="/Applications",
+            )
+            if path:
+                self._add_app(path)
+        else:
+            path = filedialog.askopenfilename(
+                title="Select executable",
+                filetypes=[("Executable", "*.exe"), ("All Files", "*.*")],
+            )
+            if path:
+                self._add_app(Path(path).name)
 
     def _open_process_picker(self):
         ProcessPickerModal(
@@ -2274,7 +2429,7 @@ class WireGuardSplitApp(ctk.CTk):
 
             ctk.CTkLabel(
                 row,
-                text=f"  {app_name}",
+                text=f"  {self._display_app_label(app_name)}",
                 font=ctk.CTkFont(family="Consolas", size=12),
                 text_color="#e2e8f0",
             ).pack(side="left", pady=5)
@@ -2396,23 +2551,41 @@ class WireGuardSplitApp(ctk.CTk):
         self._log(
             f"[GUI] Starting VPN [{self.profile_name}] (mode={self.routing_mode}, apps={self.selected_apps})..."
         )
-        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-        try:
-            self.proc = subprocess.Popen(
-                [singbox_bin, "run", "-c", str(GENERATED_CONFIG)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=creation_flags,
+        if IS_MAC:
+            try:
+                MAC_CORE_LOG.write_text("", encoding="utf-8")
+            except Exception:
+                pass
+            cmd = (
+                f"{_sh_quote(singbox_bin)} run -c {_sh_quote(str(GENERATED_CONFIG))} "
+                f"> {_sh_quote(str(MAC_CORE_LOG))} 2>&1 & echo $!"
             )
-        except Exception as exc:
-            self._reset_ui_stopped()
-            messagebox.showerror("Launch Error", str(exc))
-            self._log(f"[ERROR] sing-box failed: {exc}")
-            return
+            ok, out = _run_mac_admin_shell(cmd)
+            if not ok or not out.strip().isdigit():
+                self._reset_ui_stopped()
+                self._log(f"[ERROR] macOS elevation failed: {out}")
+                return
+            self.mac_sb_pid = int(out.strip())
+            threading.Thread(target=self._tail_mac_log, daemon=True).start()
+        else:
+            creation_flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+            try:
+                self.proc = subprocess.Popen(
+                    [singbox_bin, "run", "-c", str(GENERATED_CONFIG)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=creation_flags,
+                )
+            except Exception as exc:
+                self._reset_ui_stopped()
+                messagebox.showerror("Launch Error", str(exc))
+                self._log(f"[ERROR] sing-box failed: {exc}")
+                return
+            threading.Thread(target=self._read_process_output, daemon=True).start()
 
         self.toggle_btn.configure(
             text=self._tr("btn_disconnect"),
@@ -2427,7 +2600,25 @@ class WireGuardSplitApp(ctk.CTk):
         self.status_pill.configure(fg_color="#064e3b", border_color="#059669")
         self._update_tray_state(active=True)
 
-        threading.Thread(target=self._read_process_output, daemon=True).start()
+    def _tail_mac_log(self):
+        pos = 0
+        while self._is_vpn_active():
+            try:
+                if MAC_CORE_LOG.is_file():
+                    with open(
+                        MAC_CORE_LOG, "r", encoding="utf-8", errors="replace"
+                    ) as f:
+                        f.seek(pos)
+                        chunk = f.read()
+                        pos = f.tell()
+                        if chunk:
+                            for line in chunk.splitlines():
+                                self._log(line)
+            except Exception:
+                pass
+            time.sleep(0.35)
+        self._log("[GUI] Core exited.")
+        self.after(0, self._reset_ui_stopped)
 
     def _read_process_output(self):
         proc = self.proc
@@ -2454,6 +2645,19 @@ class WireGuardSplitApp(ctk.CTk):
         self._update_tray_state(active=False)
 
     def stop_vpn(self):
+        if IS_MAC:
+            pid = self.mac_sb_pid
+            if pid and self._is_vpn_active():
+                self._log("[GUI] Stopping VPN...")
+                _run_mac_admin_shell(f"kill -TERM {pid}")
+                for _ in range(15):
+                    if not self._is_vpn_active():
+                        break
+                    time.sleep(0.2)
+            self.mac_sb_pid = None
+            self._reset_ui_stopped()
+            return
+
         if self._is_vpn_active():
             self._log("[GUI] Stopping VPN...")
             self.proc.terminate()
@@ -2467,7 +2671,7 @@ class WireGuardSplitApp(ctk.CTk):
     def _on_close(self):
         if self.close_action == "tray" and self.tray_icon is not None:
             self.withdraw()
-            if not self.tray_notified:
+            if not self.tray_notified and IS_WIN:
                 self.tray_notified = True
                 try:
                     self.tray_icon.notify(self._tr("tray_notify"), "WG Split VPN")
@@ -2497,9 +2701,10 @@ if __name__ == "__main__":
     set_windows_app_id()
     if notify_existing_instance():
         sys.exit(0)
-    if not is_admin():
+    if IS_WIN and not is_admin():
         elevate_silently_or_prompt()
-    register_elevated_task()
+    if IS_WIN:
+        register_elevated_task()
     start_hidden = "--minimized" in sys.argv
     app = WireGuardSplitApp(start_minimized=start_hidden)
     app.mainloop()
