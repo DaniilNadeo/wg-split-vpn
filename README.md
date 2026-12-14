@@ -1,4 +1,5 @@
 ﻿# WG Split VPN
+![WG Split VPN](assets/social-preview.png)
 
 Lightweight desktop GUI client for **WireGuard** on Windows with **per-app split tunneling** (Include / Exclude modes), multi-profile management, and regional domain bypass. Powered by `sing-box`.
 
