@@ -4,6 +4,9 @@ build/
 dist/
 installer_out/
 sing-box.exe
+singbox_bin/
+singbox_tmp/
+sing-box*.zip
 *.conf
 *.spec
 .vscode/

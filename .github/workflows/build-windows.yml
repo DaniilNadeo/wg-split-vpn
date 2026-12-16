@@ -1,0 +1,197 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download sing-box for windows-amd64
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            "User-Agent"  = "wg-split-vpn-build"
+          }
+          $release = Invoke-RestMethod `
+            -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/latest" `
+            -Headers $headers
+
+          $asset = $release.assets |
+            Where-Object { $_.name -like "*windows-amd64.zip" -and $_.name -notlike "*legacy*" } |
+            Select-Object -First 1
+
+          if (-not $asset) {
+            throw "No windows-amd64 sing-box asset found in release $($release.tag_name)"
+          }
+
+          Write-Host "Downloading $($asset.name) from sing-box $($release.tag_name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile sing-box.zip
+          Expand-Archive -Path sing-box.zip -DestinationPath singbox_tmp -Force
+
+          $singbox = Get-ChildItem -Path singbox_tmp -Recurse -Filter "sing-box.exe" |
+            Select-Object -First 1
+          if (-not $singbox) {
+            throw "sing-box.exe was not found in the downloaded archive"
+          }
+
+          # Bundle the whole sing-box folder, because the archive also contains
+          # runtime DLLs (currently libcronet.dll) next to sing-box.exe.
+          New-Item -ItemType Directory -Path "singbox_bin" -Force | Out-Null
+          Copy-Item -Path (Join-Path $singbox.Directory.FullName "*") `
+            -Destination "singbox_bin" -Recurse -Force
+
+          Get-ChildItem "singbox_bin" | Select-Object Name, Length
+          & ".\singbox_bin\sing-box.exe" version
+
+      - name: Build application with PyInstaller
+        shell: pwsh
+        run: >
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx
+          --icon "app.ico"
+          --name "WG-Split-VPN"
+          --collect-all customtkinter
+          --add-binary "singbox_bin;."
+          --add-data "app.ico;."
+          app.py
+
+      - name: Verify sing-box was bundled
+        shell: pwsh
+        run: |
+          # These are the same locations checked by find_singbox_binary() in app.py.
+          $candidates = @(
+            "dist/WG-Split-VPN/sing-box.exe",
+            "dist/WG-Split-VPN/_internal/sing-box.exe"
+          )
+          $singboxPath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $singboxPath) {
+            throw "sing-box.exe is missing from the PyInstaller build output"
+          }
+
+          $bundleDir = Split-Path $singboxPath -Parent
+          Write-Host "Bundled sing-box: $singboxPath"
+
+          $missing = Get-ChildItem "singbox_bin" -File |
+            Where-Object { -not (Test-Path (Join-Path $bundleDir $_.Name)) }
+          if ($missing) {
+            throw "Missing bundled sing-box files: $($missing.Name -join ', ')"
+          }
+
+          Get-ChildItem "singbox_bin" -File | ForEach-Object {
+            [pscustomobject]@{
+              Name = $_.Name
+              Size = (Get-Item (Join-Path $bundleDir $_.Name)).Length
+            }
+          }
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/WG-Split-VPN" `
+            -DestinationPath "WG-Split-VPN-windows-x64-portable.zip" -Force
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME -replace "^v", ""
+          } else {
+            $version = "3.0"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Building version $version"
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            $iscc = Get-Command "iscc" -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty Source
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe (Inno Setup compiler) was not found"
+          }
+
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "setup.iss"
+          if (-not (Test-Path "installer_out/WG-Split-VPN-Setup.exe")) {
+            throw "Installer was not created"
+          }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = @(
+            "WG-Split-VPN-windows-x64-portable.zip",
+            "installer_out/WG-Split-VPN-Setup.exe"
+          )
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path $file -Leaf)"
+          }
+          $lines | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WG-Split-VPN-windows-x64
+          path: |
+            WG-Split-VPN-windows-x64-portable.zip
+            installer_out/WG-Split-VPN-Setup.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: ${{ github.event_name == 'push' }}
+          fail_on_unmatched_files: true
+          files: |
+            WG-Split-VPN-windows-x64-portable.zip
+            installer_out/WG-Split-VPN-Setup.exe
+            SHA256SUMS.txt

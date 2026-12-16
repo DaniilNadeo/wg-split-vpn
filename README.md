@@ -41,19 +41,23 @@ Lightweight desktop GUI client for **WireGuard** on Windows with **per-app split
 - Windows 10/11 (x64)
 - Python 3.11+
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, for building the setup wizard)
-- `sing-box.exe` (Windows amd64 binary from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases))
+- `sing-box` Windows amd64 archive from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases) (`sing-box.exe` plus any bundled DLLs such as `libcronet.dll`)
 
 ### Steps
 ```powershell
-git clone [https://github.com/DaniilNadeo/wg-split-vpn.git](https://github.com/DaniilNadeo/wg-split-vpn.git)
+git clone https://github.com/DaniilNadeo/wg-split-vpn.git
 cd wg-split-vpn
 pip install -r requirements.txt
 
-# Place sing-box.exe in the project root, then run:
-python -m PyInstaller --noconfirm --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
+# Extract the archive so that sing-box.exe and its DLLs are directly inside a
+# folder named singbox_bin, then run:
+python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --add-binary "singbox_bin;." --add-data "app.ico;." app.py
 ```
 
 The standalone build will be created in `dist\WG-Split-VPN\`.
+
+### Automated Windows releases
+Pushing a tag such as `v3.1.0` (or publishing a GitHub Release) triggers the [Windows build workflow](.github/workflows/build-windows.yml). It downloads the official `sing-box` Windows amd64 archive (including bundled DLLs such as `libcronet.dll`), builds the app with PyInstaller, creates both `WG-Split-VPN-Setup.exe` (Inno Setup installer) and `WG-Split-VPN-windows-x64-portable.zip`, and publishes them with `SHA256SUMS.txt` to the GitHub Release for that tag. The workflow can also be started manually from the Actions tab; manual runs only upload artifacts and do not publish a release.
 
 ## Credits & License
 
