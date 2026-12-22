@@ -33,13 +33,25 @@ Lightweight desktop GUI client for **WireGuard** on Windows with **per-app and d
 
 ## Installation
 
-1. Go to the [**Releases**](../../releases) page and download `WG-Split-VPN-Setup.exe` (or the portable `.zip` archive).
+### Windows
+1. Go to the [**Releases**](../../releases) page and download `WG-Split-VPN-Setup.exe` (installer) or `WG-Split-VPN-windows-x64-portable.zip` (portable).
 2. Run the installer and launch **WG Split VPN**.
-3. Click **`+ .conf`** to import one or more standard WireGuard configuration files.
-4. Select your preferred routing mode and click **Connect VPN**.
+3. Click **`+ .conf`** to import your WireGuard configuration file.
+4. Select your routing mode and click **Connect VPN**.
 
-> **Note on Windows SmartScreen & Antivirus:**
-> Because the installer is not signed with a commercial EV code-signing certificate, Windows SmartScreen or third-party antivirus software (such as Kaspersky) may flag `WG-Split-VPN.exe` or `_internal\sing-box.exe` as an unknown network tool. You can verify the SHA-256 checksum on the Releases page, add `C:\Program Files\WG Split VPN` to your antivirus exclusions, or build the executable yourself from source.
+> **Windows SmartScreen & Antivirus:**
+> Because the app is not signed with a commercial EV certificate, Windows SmartScreen or antivirus software may warn about `WG-Split-VPN.exe` or `_internal\sing-box.exe`. You can verify the SHA-256 checksum on the Releases page, add the folder to exclusions, or build from source.
+
+### macOS
+1. Go to the [**Releases**](../../releases) page and download the `.dmg` for your Mac:
+   - **`WG-Split-VPN-macOS-AppleSilicon.dmg`** — for M1 / M2 / M3 / M4 Macs.
+   - **`WG-Split-VPN-macOS-Intel.dmg`** — for older Intel-based Macs.
+   *(Not sure? Click the Apple logo `` in the top-left corner → **About This Mac**.)*
+2. Open the `.dmg` and drag **WG Split VPN** into the **Applications** folder.
+3. **First launch (Bypass macOS Gatekeeper):**
+   Because the app is open-source and not notarized with a paid Apple Developer ID, macOS will block the first launch with *"app is damaged"* or *"cannot be verified"*. Open **Terminal** and run:
+   ```bash
+   xattr -cr "/Applications/WG Split VPN.app"
 
 ## Building from Source
 
