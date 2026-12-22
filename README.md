@@ -1,10 +1,10 @@
 ﻿# WG Split VPN
 ![WG Split VPN](assets/social-preview.png)
 
-Lightweight desktop GUI client for **WireGuard** on Windows with **per-app and domain-based split tunneling** (Include / Exclude modes), multi-profile management, and a real-time Route Inspector. Powered by `sing-box`.
+Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per-app and domain-based split tunneling** (Include / Exclude modes), multi-profile management, and a real-time Route Inspector. Powered by `sing-box`.
 
 ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20%26%20macOS-0078D6.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)
 
 ## Features
@@ -52,20 +52,3 @@ Lightweight desktop GUI client for **WireGuard** on Windows with **per-app and d
    Because the app is open-source and not notarized with a paid Apple Developer ID, macOS will block the first launch with *"app is damaged"* or *"cannot be verified"*. Open **Terminal** and run:
    ```bash
    xattr -cr "/Applications/WG Split VPN.app"
-
-## Building from Source
-
-### Prerequisites
-- Windows 10/11 (x64)
-- Python 3.11+
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, for building the setup wizard)
-- `sing-box.exe` (Windows amd64 binary from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases))
-
-### Steps
-```powershell
-git clone [https://github.com/DaniilNadeo/wg-split-vpn.git](https://github.com/DaniilNadeo/wg-split-vpn.git)
-cd wg-split-vpn
-pip install -r requirements.txt
-
-# Place sing-box.exe in the project root, then run:
-python -m PyInstaller --noconfirm --clean --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
