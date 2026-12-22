@@ -1,7 +1,7 @@
 ﻿# WG Split VPN
 ![WG Split VPN](assets/social-preview.png)
 
-Lightweight desktop GUI client for **WireGuard** on Windows with **per-app split tunneling** (Include / Exclude modes), multi-profile management, and regional domain bypass. Powered by `sing-box`.
+Lightweight desktop GUI client for **WireGuard** on Windows with **per-app and domain-based split tunneling** (Include / Exclude modes), multi-profile management, and a real-time Route Inspector. Powered by `sing-box`.
 
 ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)
@@ -13,21 +13,27 @@ Lightweight desktop GUI client for **WireGuard** on Windows with **per-app split
   - **Include Apps:** Route only selected applications (e.g., Chrome, Telegram, Discord) through WireGuard while keeping the rest of the system direct.
   - **Exclude Apps:** Route all system traffic through WireGuard except selected apps (e.g., Steam, local tools).
   - **All Traffic:** Classic full-tunnel WireGuard mode.
+- **Domain-Based Routing:** Add custom **Via VPN** or **Direct** rules for domains, URLs, and TLDs (e.g., `.ru`, `.рф`, `youtube.com`). Domain rules take priority over app rules.
+- **Built-in Route Inspector:** Test any domain or URL in real time against your active rules, with an app selector dropdown to verify per-browser routing and a hover tooltip for full rule details.
 - **Multi-Profile Support:** Import multiple `.conf` files and switch between servers in one click.
-- **Regional Domain Bypass:** Keep local domains (`.ru`, `.cn`, `.ir`, `.tr`, `.br`, `.de`, `.in`, or custom suffixes) direct to avoid captchas and latency.
+- **Dual IP Check:** Verify both your direct IP and tunnel IP simultaneously right from the Home tab.
 - **QUIC (UDP 443) Blocking:** Optional toggle to prevent HTTP/3 fallback issues and stabilize video streaming.
-- **System Tray & Autostart:** Minimizes to the system tray with a live connection badge; supports silent UAC-free autostart via Windows Task Scheduler.
+- **System Tray & Autostart:** Minimizes to the system tray with a live status indicator (green/red), single-instance IPC focus, and silent UAC-free autostart via Windows Task Scheduler.
 - **Bilingual UI:** Built-in **English** and **Russian** interface (`EN / RU` toggle).
 
 ## Screenshots
 
-| Home & Routing | Per-App Filter | Startup & Network |
-| :---: | :---: | :---: |
-| ![Home](assets/screenshot-home.jpg) | ![Apps](assets/screenshot-apps.jpg) | ![Settings](assets/screenshot-settings.jpg) |
+| Home & Routing | Per-App Filter |
+| :---: | :---: |
+| ![Home](assets/home.jpg) | ![Apps](assets/apps.jpg) |
+
+| Domains & Route Inspector | Startup & Network |
+| :---: | :---: |
+| ![Domains](assets/domains.jpg) | ![Settings](assets/settings.jpg) |
 
 ## Installation
 
-1. Go to the [**Releases**](../../releases) page and download `WG-Split-VPN-Setup.exe`.
+1. Go to the [**Releases**](../../releases) page and download `WG-Split-VPN-Setup.exe` (or the portable `.zip` archive).
 2. Run the installer and launch **WG Split VPN**.
 3. Click **`+ .conf`** to import one or more standard WireGuard configuration files.
 4. Select your preferred routing mode and click **Connect VPN**.
@@ -50,14 +56,4 @@ cd wg-split-vpn
 pip install -r requirements.txt
 
 # Place sing-box.exe in the project root, then run:
-python -m PyInstaller --noconfirm --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
-```
-
-The standalone build will be created in `dist\WG-Split-VPN\`.
-
-## Credits & License
-
-- Tunneling and process-based routing engine: [SagerNet/sing-box](https://github.com/SagerNet/sing-box) (GPL-3.0).
-- GUI framework: [TomSchimansky/CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
-
-This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.
+python -m PyInstaller --noconfirm --clean --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
