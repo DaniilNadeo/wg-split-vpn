@@ -1,13 +1,34 @@
+﻿# Python
 __pycache__/
 *.py[cod]
+*.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyInstaller & Inno Setup
 build/
 dist/
-installer_out/
-sing-box.exe
-*.conf
+dist_*/
 *.spec
+installer_out/
+Output/
+*.exe
+*.zip
+*.dmg
+
+# Personal configs & core binary
+*.conf
+sing-box
+sing-box.exe
+config.json
+state.json
+*.log
+
+# IDE & OS
 .vscode/
 .idea/
-singbox_bin/
-singbox_tmp/
-sing-box*.zip
+.DS_Store
+Thumbs.db
+desktop.ini
