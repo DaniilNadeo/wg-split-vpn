@@ -1,4 +1,4 @@
-name: Build Windows Release
+﻿name: Build Windows Release
 
 on:
   push:
@@ -80,6 +80,7 @@ jobs:
           --icon "app.ico"
           --name "WG-Split-VPN"
           --collect-all customtkinter
+          --collect-all wg_split_vpn
           --add-binary "singbox_bin;."
           --add-data "app.ico;."
           app.py

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "app.py"
+      - "wg_split_vpn/**"
       - "requirements.txt"
       - ".github/workflows/build-macos.yml"
   release:
@@ -58,7 +59,7 @@ jobs:
 
       - name: Generate macOS .icns icon
         run: |
-          python -c "import app; app.create_app_logo(512).save('app.icns', format='ICNS')"
+          python -c "from wg_split_vpn.platform_utils import create_app_logo; create_app_logo(512).save('app.icns', format='ICNS')"
 
       - name: Build .app bundle with PyInstaller
         run: |
@@ -67,6 +68,7 @@ jobs:
             --name "WG Split VPN" \
             --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn" \
             --collect-all customtkinter \
+            --collect-all wg_split_vpn \
             --add-binary "sing-box:." \
             --add-data "app.icns:." \
             app.py
