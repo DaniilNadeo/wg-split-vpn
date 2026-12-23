@@ -20,14 +20,24 @@ import pystray
 from .. import config as cfg
 from ..core_singbox import build_singbox_config, fetch_ip_via_socks5, inspect_route
 from ..platform_utils import (
+    _run_mac_admin_shell,
+    _sh_quote,
     apply_sharp_win32_icon,
+    assign_pid_to_job,
+    clear_core_pid,
+    close_job_handle,
     create_app_logo,
+    create_kill_on_close_job,
     elevate_silently_or_prompt,
     find_ico_file,
     find_singbox_binary,
     is_admin,
     is_autostart_enabled,
+    register_windows_console_handler,
+    save_core_pid,
     set_autostart,
+    terminate_managed_singbox,
+    unregister_windows_console_handler,
 )
 from .tab_apps import ProcessPickerModal, build_apps_tab
 from .tab_domains import build_domains_tab
@@ -37,6 +47,39 @@ from .tab_settings import build_settings_tab
 
 
 class WireGuardSplitApp(ctk.CTk):
+    _NON_EDIT_KEYSYMS = frozenset(
+        {
+            "Shift_L",
+            "Shift_R",
+            "Control_L",
+            "Control_R",
+            "Alt_L",
+            "Alt_R",
+            "Meta_L",
+            "Meta_R",
+            "Super_L",
+            "Super_R",
+            "Caps_Lock",
+            "Num_Lock",
+            "Scroll_Lock",
+            "Escape",
+            "Tab",
+            "Left",
+            "Right",
+            "Up",
+            "Down",
+            "Home",
+            "End",
+            "Prior",
+            "Next",
+            "Return",
+            "KP_Enter",
+            "Insert",
+            "Pause",
+            "Print",
+        }
+    )
+
     def __init__(self, start_minimized: bool = False):
         super().__init__()
         self.withdraw()
@@ -68,6 +111,10 @@ class WireGuardSplitApp(ctk.CTk):
         self.domain_filter: str = "all"
         self.routing_mode: str = "include"
         self._profile_menu: Optional[tk.Menu] = None
+        self._ctx_menu: Optional[tk.Menu] = None
+        self._input_history: dict[
+            str, tuple[list[tuple[str, int]], list[tuple[str, int]]]
+        ] = {}
         self._inspect_tooltip_win: Optional[tk.Toplevel] = None
         self._inspect_tooltip_text: str = ""
         self.inspect_domain_var = ctk.StringVar(value="")
@@ -92,13 +139,22 @@ class WireGuardSplitApp(ctk.CTk):
         self._restart_after_id: Optional[str] = None
         self._vpn_session_id: int = 0
         self._stopping_session_id: int = -1
+        self._is_starting: bool = False
+        self._core_lock = threading.Lock()
+        self._spawn_lock = threading.Lock()
+        self._core_log_lock = threading.Lock()
+        self._exit_cleanup_done: bool = False
+        self._job_handle: Optional[int] = create_kill_on_close_job()
+        if cfg.IS_WIN:
+            register_windows_console_handler(self._on_console_ctrl)
 
         self._pump_ui_queue()
-        self._bind_macos_shortcuts()
+        self._bind_text_shortcuts()
         self._start_ipc_listener()
         self._load_state()
         self._migrate_legacy_profile()
         self._build_ui()
+        self._install_input_bindings_recursive(self)
         self._apply_language()
         self._refresh_apps_list()
         self._refresh_domains_list()
@@ -161,19 +217,101 @@ class WireGuardSplitApp(ctk.CTk):
 
         self._restart_after_id = self.after(delay_ms, _do_restart)
 
+    def _terminate_popen_safely(self, proc: Optional[subprocess.Popen], timeout: float = 3.0) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=max(0.2, timeout))
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        pass
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            clear_core_pid(expected_pid=proc.pid)
+        except Exception:
+            pass
+
+    def _stop_mac_pid_safely(self, mac_pid: Optional[int]) -> None:
+        if not mac_pid:
+            return
+        if self._is_pid_alive(mac_pid):
+            _run_mac_admin_shell(f"kill -TERM {int(mac_pid)}")
+            for _ in range(15):
+                if not self._is_pid_alive(mac_pid):
+                    break
+                time.sleep(0.2)
+        if self._is_pid_alive(mac_pid):
+            _run_mac_admin_shell(f"kill -KILL {int(mac_pid)}")
+            for _ in range(5):
+                if not self._is_pid_alive(mac_pid):
+                    break
+                time.sleep(0.2)
+        clear_core_pid(expected_pid=mac_pid)
+
+    def _cleanup_core_sync(self, for_exit: bool = True, timeout: float = 2.5) -> None:
+        with self._core_lock:
+            self._stopping_session_id = self._vpn_session_id
+            self._is_starting = False
+        # Ждём завершения уже начавшегося Popen, чтобы дочерний процесс не остался сиротой.
+        acquired_spawn = self._spawn_lock.acquire(timeout=2.0)
+        try:
+            with self._core_lock:
+                proc = self.proc
+                self.proc = None
+                mac_pid = self.mac_sb_pid
+                self.mac_sb_pid = None
+                job_to_close = self._job_handle if for_exit else None
+                if for_exit:
+                    self._job_handle = None
+                    self._exit_cleanup_done = True
+        finally:
+            if acquired_spawn:
+                self._spawn_lock.release()
+        if cfg.IS_MAC:
+            try:
+                self._stop_mac_pid_safely(mac_pid)
+            except Exception:
+                pass
+        else:
+            self._terminate_popen_safely(proc, timeout=timeout)
+            try:
+                terminate_managed_singbox(timeout=min(timeout, 2.0))
+            except Exception:
+                pass
+        if job_to_close:
+            close_job_handle(job_to_close)
+        if for_exit and self._ipc_server:
+            try:
+                self._ipc_server.close()
+            except Exception:
+                pass
+            self._ipc_server = None
+
+    def _on_console_ctrl(self, ctrl_type: int) -> bool:
+        if ctrl_type in (0, 1, 2, 5, 6):
+            self._is_closing = True
+            self._cleanup_core_sync(for_exit=True, timeout=1.5)
+        return False
+
     def _atexit_cleanup(self) -> None:
         self._is_closing = True
-        proc = self.proc
-        self.proc = None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        if cfg.IS_WIN:
+            unregister_windows_console_handler()
+        with self._core_lock:
+            already_done = self._exit_cleanup_done
+            has_live_ref = self.proc is not None or self.mac_sb_pid is not None or self._job_handle is not None
+        if not already_done or has_live_ref:
+            self._cleanup_core_sync(for_exit=True, timeout=2.0)
         if self._ipc_server:
             try:
                 self._ipc_server.close()
@@ -181,18 +319,450 @@ class WireGuardSplitApp(ctk.CTk):
                 pass
             self._ipc_server = None
 
-    def _bind_macos_shortcuts(self):
-        if not cfg.IS_MAC:
-            return
+    def _bind_text_shortcuts(self) -> None:
+        if cfg.IS_MAC:
+            try:
+                self.createcommand("tk::mac::ReopenApplication", self._restore_window)
+            except Exception:
+                pass
         try:
-            self.createcommand("tk::mac::ReopenApplication", self._restore_window)
-            for cls in ("Entry", "Text"):
-                self.bind_class(cls, "<Command-c>", lambda e: e.widget.event_generate("<<Copy>>"))
-                self.bind_class(cls, "<Command-v>", lambda e: e.widget.event_generate("<<Paste>>"))
-                self.bind_class(cls, "<Command-x>", lambda e: e.widget.event_generate("<<Cut>>"))
-                self.bind_class(cls, "<Command-a>", lambda e: e.widget.event_generate("<<SelectAll>>"))
+            self.bind_class("WGSplitInput", "<KeyPress>", self._on_input_keypress)
+            if cfg.IS_MAC:
+                self.bind_class(
+                    "WGSplitInput", "<Button-2>", self._show_input_context_menu
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Control-Button-1>",
+                    self._show_input_context_menu,
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-a>",
+                    lambda e: self._run_input_action(e.widget, "select_all"),
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-c>",
+                    lambda e: self._run_input_action(e.widget, "copy"),
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-v>",
+                    lambda e: self._run_input_action(e.widget, "paste"),
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-x>",
+                    lambda e: self._run_input_action(e.widget, "cut"),
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-z>",
+                    lambda e: self._run_input_action(e.widget, "undo"),
+                )
+                self.bind_class(
+                    "WGSplitInput",
+                    "<Command-Z>",
+                    lambda e: self._run_input_action(e.widget, "redo"),
+                )
+            else:
+                self.bind_class(
+                    "WGSplitInput", "<Button-3>", self._show_input_context_menu
+                )
+            self.bind_all("<Map>", self._on_widget_map, add="+")
         except Exception:
             pass
+
+    def _attach_input_tag(self, widget: tk.Misc) -> None:
+        try:
+            cls = widget.winfo_class()
+            if cls not in ("Entry", "Text"):
+                return
+            tags = list(widget.bindtags())
+            if "WGSplitInput" in tags:
+                return
+            # Сбрасываем историю только для нового виджета (например, переоткрытого модального окна).
+            self._input_history.pop(str(widget), None)
+            if cls in tags:
+                tags.insert(tags.index(cls), "WGSplitInput")
+            else:
+                tags.insert(0, "WGSplitInput")
+            widget.bindtags(tuple(tags))
+        except Exception:
+            pass
+
+    def _install_input_bindings_recursive(self, root_widget: tk.Misc) -> None:
+        try:
+            self._attach_input_tag(root_widget)
+            for child in root_widget.winfo_children():
+                self._install_input_bindings_recursive(child)
+        except Exception:
+            pass
+
+    def _on_widget_map(self, event) -> None:
+        widget = getattr(event, "widget", None)
+        if widget is not None:
+            self._attach_input_tag(widget)
+
+    def _is_widget_editable(self, widget: tk.Misc) -> bool:
+        try:
+            return str(widget.cget("state")) not in ("disabled", "readonly")
+        except Exception:
+            return False
+
+    def _get_real_entry_value(self, widget: tk.Entry) -> str:
+        parent = getattr(widget, "master", None)
+        if isinstance(parent, ctk.CTkEntry):
+            try:
+                return parent.get()
+            except Exception:
+                pass
+        return widget.get()
+
+    def _ensure_entry_history(
+        self, widget: tk.Entry
+    ) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+        key = str(widget)
+        pair = self._input_history.get(key)
+        if pair is None:
+            pair = ([], [])
+            self._input_history[key] = pair
+        return pair
+
+    def _record_entry_undo(self, widget: tk.Entry, clear_redo: bool = True) -> None:
+        if widget.winfo_class() != "Entry" or not self._is_widget_editable(widget):
+            return
+        undo_stack, redo_stack = self._ensure_entry_history(widget)
+        val = self._get_real_entry_value(widget)
+        try:
+            pos = int(widget.index("insert")) if val == widget.get() else len(val)
+        except Exception:
+            pos = len(val)
+        snap = (val, pos)
+        if not undo_stack or undo_stack[-1] != snap:
+            undo_stack.append(snap)
+            if len(undo_stack) > 50:
+                del undo_stack[:-50]
+        if clear_redo:
+            redo_stack.clear()
+
+    def _restore_entry_snapshot(
+        self, widget: tk.Entry, text: str, cursor_pos: int
+    ) -> None:
+        widget.focus_set()
+        widget.update_idletasks()
+        widget.delete(0, "end")
+        if text:
+            widget.insert(0, text)
+        widget.icursor(max(0, min(cursor_pos, len(text))))
+        widget.selection_clear()
+
+    def _is_entry_edit_key(self, event) -> bool:
+        keysym = getattr(event, "keysym", "")
+        ch = getattr(event, "char", "")
+        if keysym in ("BackSpace", "Delete"):
+            return True
+        if not ch or ord(ch[0]) < 32 or ord(ch[0]) == 127:
+            return False
+        if keysym in self._NON_EDIT_KEYSYMS:
+            return False
+        if keysym.startswith("F") and keysym[1:].isdigit():
+            return False
+        return True
+
+    def _on_input_keypress(self, event):
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return None
+        cls = widget.winfo_class()
+        if cls not in ("Entry", "Text"):
+            return None
+
+        if not cfg.IS_MAC:
+            state = int(getattr(event, "state", 0) or 0)
+            has_ctrl = bool(state & 0x0004)
+            has_shift = bool(state & 0x0001)
+            has_alt = bool(state & 0x20000)
+            if has_ctrl and not has_alt:
+                kc = int(getattr(event, "keycode", -1))
+                if kc == 65:
+                    return self._run_input_action(widget, "select_all")
+                if kc == 67:
+                    return self._run_input_action(widget, "copy")
+                if kc == 86:
+                    return self._run_input_action(widget, "paste")
+                if kc == 88:
+                    return self._run_input_action(widget, "cut")
+                if kc == 90:
+                    return self._run_input_action(
+                        widget, "redo" if has_shift else "undo"
+                    )
+                if kc == 89:
+                    return self._run_input_action(widget, "redo")
+                return None
+
+            if cls == "Entry" and not has_alt and not has_ctrl:
+                if self._is_entry_edit_key(event):
+                    keysym = getattr(event, "keysym", "")
+                    if keysym not in ("BackSpace", "Delete") or self._get_real_entry_value(widget):
+                        self._record_entry_undo(widget)
+            return None
+
+        if cls == "Entry" and self._is_entry_edit_key(event):
+            keysym = getattr(event, "keysym", "")
+            if keysym not in ("BackSpace", "Delete") or self._get_real_entry_value(widget):
+                self._record_entry_undo(widget)
+        return None
+
+    def _run_input_action(self, widget: tk.Misc, action: str) -> str:
+        try:
+            cls = widget.winfo_class()
+            if cls not in ("Entry", "Text"):
+                return "break"
+            editable = self._is_widget_editable(widget)
+            parent = getattr(widget, "master", None)
+            is_ctk_entry = cls == "Entry" and isinstance(parent, ctk.CTkEntry)
+
+            if action == "select_all":
+                if cls == "Entry":
+                    if is_ctk_entry and widget.get() != self._get_real_entry_value(widget):
+                        return "break"
+                    widget.selection_range(0, "end")
+                    widget.icursor("end")
+                else:
+                    widget.tag_add("sel", "1.0", "end-1c")
+                    widget.mark_set("insert", "end-1c")
+                return "break"
+
+            if action == "copy":
+                selected = ""
+                if cls == "Entry":
+                    if is_ctk_entry and widget.get() != self._get_real_entry_value(widget):
+                        return "break"
+                    if widget.selection_present():
+                        s_idx = int(widget.index("sel.first"))
+                        e_idx = int(widget.index("sel.last"))
+                        selected = widget.get()[s_idx:e_idx]
+                else:
+                    try:
+                        selected = widget.get("sel.first", "sel.last")
+                    except tk.TclError:
+                        selected = ""
+                if selected:
+                    self.clipboard_clear()
+                    self.clipboard_append(selected)
+                    self.update_idletasks()
+                return "break"
+
+            if not editable:
+                return "break"
+
+            if action == "cut":
+                selected = ""
+                if cls == "Entry":
+                    if is_ctk_entry and widget.get() != self._get_real_entry_value(widget):
+                        return "break"
+                    if widget.selection_present():
+                        self._record_entry_undo(widget)
+                        s_idx = int(widget.index("sel.first"))
+                        e_idx = int(widget.index("sel.last"))
+                        selected = widget.get()[s_idx:e_idx]
+                        self.clipboard_clear()
+                        self.clipboard_append(selected)
+                        self.update_idletasks()
+                        widget.delete(s_idx, e_idx)
+                else:
+                    try:
+                        selected = widget.get("sel.first", "sel.last")
+                    except tk.TclError:
+                        selected = ""
+                    if selected:
+                        self.clipboard_clear()
+                        self.clipboard_append(selected)
+                        self.update_idletasks()
+                        widget.delete("sel.first", "sel.last")
+                return "break"
+
+            if action == "paste":
+                try:
+                    clip_text = self.clipboard_get()
+                except tk.TclError:
+                    return "break"
+                if not clip_text:
+                    return "break"
+                if cls == "Entry":
+                    clip_text = (
+                        clip_text.replace("\r\n", " ")
+                        .replace("\r", " ")
+                        .replace("\n", " ")
+                    )
+                    if is_ctk_entry and widget.get() != self._get_real_entry_value(widget):
+                        widget.focus_set()
+                        widget.update_idletasks()
+                        if widget.get() != self._get_real_entry_value(widget):
+                            widget.delete(0, "end")
+                    self._record_entry_undo(widget)
+                    if widget.selection_present():
+                        widget.delete("sel.first", "sel.last")
+                    widget.insert("insert", clip_text)
+                else:
+                    try:
+                        widget.delete("sel.first", "sel.last")
+                    except tk.TclError:
+                        pass
+                    widget.insert("insert", clip_text)
+                return "break"
+
+            if action == "undo":
+                if cls == "Entry":
+                    undo_stack, redo_stack = self._ensure_entry_history(widget)
+                    if undo_stack:
+                        cur_val = self._get_real_entry_value(widget)
+                        try:
+                            cur_pos = (
+                                int(widget.index("insert"))
+                                if cur_val == widget.get()
+                                else len(cur_val)
+                            )
+                        except Exception:
+                            cur_pos = len(cur_val)
+                        redo_stack.append((cur_val, cur_pos))
+                        if len(redo_stack) > 50:
+                            del redo_stack[:-50]
+                        prev_text, prev_pos = undo_stack.pop()
+                        self._restore_entry_snapshot(widget, prev_text, prev_pos)
+                else:
+                    try:
+                        widget.edit_undo()
+                    except tk.TclError:
+                        pass
+                return "break"
+
+            if action == "redo":
+                if cls == "Entry":
+                    undo_stack, redo_stack = self._ensure_entry_history(widget)
+                    if redo_stack:
+                        cur_val = self._get_real_entry_value(widget)
+                        try:
+                            cur_pos = (
+                                int(widget.index("insert"))
+                                if cur_val == widget.get()
+                                else len(cur_val)
+                            )
+                        except Exception:
+                            cur_pos = len(cur_val)
+                        undo_stack.append((cur_val, cur_pos))
+                        if len(undo_stack) > 50:
+                            del undo_stack[:-50]
+                        next_text, next_pos = redo_stack.pop()
+                        self._restore_entry_snapshot(widget, next_text, next_pos)
+                else:
+                    try:
+                        widget.edit_redo()
+                    except tk.TclError:
+                        pass
+                return "break"
+        except Exception:
+            pass
+        return "break"
+
+    def _show_input_context_menu(self, event) -> str:
+        widget = getattr(event, "widget", None)
+        if widget is None or widget.winfo_class() not in ("Entry", "Text"):
+            return "break"
+        try:
+            widget.focus_set()
+            widget.update_idletasks()
+        except Exception:
+            pass
+
+        cls = widget.winfo_class()
+        editable = self._is_widget_editable(widget)
+        parent = getattr(widget, "master", None)
+        is_ctk_entry = cls == "Entry" and isinstance(parent, ctk.CTkEntry)
+
+        if cls == "Entry":
+            real_val = self._get_real_entry_value(widget)
+            is_ph = is_ctk_entry and widget.get() != real_val
+            has_sel = (not is_ph) and bool(widget.selection_present())
+            has_text = bool(real_val)
+            undo_stack, redo_stack = self._ensure_entry_history(widget)
+            can_undo = bool(undo_stack)
+            can_redo = bool(redo_stack)
+        else:
+            has_sel = bool(widget.tag_ranges("sel"))
+            has_text = bool(widget.get("1.0", "end-1c"))
+            can_undo = editable
+            can_redo = editable
+
+        try:
+            has_clip = bool(self.clipboard_get())
+        except tk.TclError:
+            has_clip = False
+
+        if self._ctx_menu is not None:
+            try:
+                self._ctx_menu.destroy()
+            except Exception:
+                pass
+            self._ctx_menu = None
+
+        menu = tk.Menu(
+            self,
+            tearoff=0,
+            bg=cfg.BG_CARD,
+            fg="#e2e8f0",
+            activebackground=cfg.ACCENT_BG,
+            activeforeground="#ffffff",
+            disabledforeground="#475569",
+            borderwidth=1,
+            relief="solid",
+        )
+        if editable:
+            menu.add_command(
+                label=self._tr("ctx_undo"),
+                state="normal" if can_undo else "disabled",
+                command=lambda: self._run_input_action(widget, "undo"),
+            )
+            menu.add_command(
+                label=self._tr("ctx_redo"),
+                state="normal" if can_redo else "disabled",
+                command=lambda: self._run_input_action(widget, "redo"),
+            )
+            menu.add_separator()
+            menu.add_command(
+                label=self._tr("ctx_cut"),
+                state="normal" if has_sel else "disabled",
+                command=lambda: self._run_input_action(widget, "cut"),
+            )
+        menu.add_command(
+            label=self._tr("ctx_copy"),
+            state="normal" if has_sel else "disabled",
+            command=lambda: self._run_input_action(widget, "copy"),
+        )
+        if editable:
+            menu.add_command(
+                label=self._tr("ctx_paste"),
+                state="normal" if has_clip else "disabled",
+                command=lambda: self._run_input_action(widget, "paste"),
+            )
+        menu.add_separator()
+        menu.add_command(
+            label=self._tr("ctx_select_all"),
+            state="normal" if has_text else "disabled",
+            command=lambda: self._run_input_action(widget, "select_all"),
+        )
+
+        self._ctx_menu = menu
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+        return "break"
 
     def _migrate_legacy_profile(self):
         if cfg.LEGACY_CONF_FILE.is_file() and not any(cfg.PROFILES_DIR.glob("*.conf")):
@@ -274,21 +844,31 @@ class WireGuardSplitApp(ctk.CTk):
         except Exception:
             pass
 
+    def _is_pid_alive(self, pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except ProcessLookupError:
+            return False
+        except Exception:
+            return False
+
     def _is_vpn_active(self) -> bool:
         if cfg.IS_MAC:
-            if not self.mac_sb_pid:
+            with self._core_lock:
+                pid = self.mac_sb_pid
+            if not pid:
                 return False
-            try:
-                os.kill(self.mac_sb_pid, 0)
+            if self._is_pid_alive(pid):
                 return True
-            except PermissionError:
-                return True
-            except ProcessLookupError:
-                self.mac_sb_pid = None
-                return False
-            except Exception:
-                return False
-        proc = self.proc
+            with self._core_lock:
+                if self.mac_sb_pid == pid:
+                    self.mac_sb_pid = None
+            return False
+        with self._core_lock:
+            proc = self.proc
         return bool(proc is not None and proc.poll() is None)
 
     def _setup_tray_icon(self):
@@ -377,6 +957,16 @@ class WireGuardSplitApp(ctk.CTk):
         self._post_ui(self.toggle_vpn)
 
     def _tray_quit(self, icon=None, item=None):
+        if self._ui_pump_after_id is None:
+            self._is_closing = True
+            self._cleanup_core_sync(for_exit=True, timeout=2.0)
+            if self.tray_icon:
+                try:
+                    self.tray_icon.stop()
+                except Exception:
+                    pass
+                self.tray_icon = None
+            os._exit(0)
         self._post_ui(self._quit_application)
 
     def _load_state(self):
@@ -617,14 +1207,18 @@ class WireGuardSplitApp(ctk.CTk):
         self.nav_buttons["settings"].configure(text=self._tr("nav_settings"))
         self.nav_buttons["log"].configure(text=self._tr("nav_log"))
 
-        if self._is_vpn_active():
+        if self._is_starting:
+            self.status_badge.configure(text=self._tr("status_starting"), text_color="#fbbf24")
+            self.status_pill.configure(fg_color="#451a03", border_color="#d97706")
+            self.toggle_btn.configure(text=self._tr("btn_connecting"), state="disabled")
+        elif self._is_vpn_active():
             self.status_badge.configure(text=self._tr("status_on"), text_color="#34d399")
             self.status_pill.configure(fg_color="#064e3b", border_color="#059669")
-            self.toggle_btn.configure(text=self._tr("btn_disconnect"))
+            self.toggle_btn.configure(text=self._tr("btn_disconnect"), state="normal")
         else:
             self.status_badge.configure(text=self._tr("status_off"), text_color="#94a3b8")
             self.status_pill.configure(fg_color="#1e2433", border_color="#2a344a")
-            self.toggle_btn.configure(text=self._tr("btn_connect"))
+            self.toggle_btn.configure(text=self._tr("btn_connect"), state="normal")
 
         if not self.available_profiles:
             self.profile_selector.configure(values=[self._tr("no_profiles")], state="disabled")
@@ -1163,6 +1757,46 @@ class WireGuardSplitApp(ctk.CTk):
         if clean_msg:
             self._pending_logs.put(clean_msg)
 
+    def _write_core_log_header(
+        self,
+        session_id: int,
+        profile_name: str,
+        routing_mode: str,
+        apps_count: int,
+        domains_count: int,
+    ) -> None:
+        if cfg.IS_MAC:
+            return
+        header = (
+            f"=== WG Split VPN v{cfg.APP_VERSION} Core Session #{session_id} ===\n"
+            f"Started: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
+            f"Profile: {profile_name}\n"
+            f"Mode: {routing_mode} | Apps: {apps_count} | Domains: {domains_count}\n"
+            f"Config: {cfg.GENERATED_CONFIG}\n"
+            "==========================================\n"
+        )
+        try:
+            with self._core_log_lock:
+                cfg.CORE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                cfg.CORE_LOG_FILE.write_text(header, encoding="utf-8")
+        except Exception:
+            pass
+
+    def _append_core_log_text(self, session_id: int, text: str) -> None:
+        if cfg.IS_MAC:
+            return
+        clean = cfg.ANSI_ESCAPE_RE.sub("", text).rstrip()
+        if not clean:
+            return
+        try:
+            with self._core_log_lock:
+                if session_id != self._vpn_session_id:
+                    return
+                with open(cfg.CORE_LOG_FILE, "a", encoding="utf-8", errors="replace") as fp:
+                    fp.write(clean + "\n")
+        except Exception:
+            pass
+
     def _flush_pending_logs(self):
         if self._is_closing or not hasattr(self, "log_box"):
             return
@@ -1303,31 +1937,113 @@ class WireGuardSplitApp(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _extract_error_line(self, lines: list[str], code: int) -> str:
+        for line in reversed(lines):
+            if any(
+                k in line.lower()
+                for k in ("fatal", "error", "bind:", "permission", "failed", "invalid")
+            ):
+                return cfg.ANSI_ESCAPE_RE.sub("", line).strip()[:110]
+        for line in reversed(lines):
+            clean = cfg.ANSI_ESCAPE_RE.sub("", line).strip()
+            if clean:
+                return clean[:110]
+        return f"exit code {code}"
+
+    def _is_session_cancelled(self, session_id: int) -> bool:
+        return (
+            self._is_closing
+            or session_id != self._vpn_session_id
+            or session_id == self._stopping_session_id
+        )
+
+    def _finish_cancelled_start(self, session_id: int) -> None:
+        if self._is_closing:
+            return
+        with self._core_lock:
+            if session_id != self._vpn_session_id:
+                return
+            self._is_starting = False
+        self._reset_ui_stopped()
+
+    def _on_start_failed(self, session_id: int, err_detail: str) -> None:
+        if self._is_closing:
+            return
+        with self._core_lock:
+            if session_id != self._vpn_session_id:
+                return
+            self._is_starting = False
+        self._reset_ui_stopped()
+        prefix = "Ошибка ядра" if self.lang == "ru" else "Core error"
+        self.ip_result_label.configure(
+            text=f"{prefix}: {err_detail[:120]}", text_color="#f87171"
+        )
+
+    def _mark_ui_connected(self, session_id: int) -> None:
+        if self._is_session_cancelled(session_id) or not self._is_vpn_active():
+            return
+        with self._core_lock:
+            if self._is_session_cancelled(session_id):
+                return
+            self._is_starting = False
+        self.toggle_btn.configure(
+            text=self._tr("btn_disconnect"),
+            state="normal",
+            fg_color="#dc2626",
+            hover_color="#b91c1c",
+            border_color="#ef4444",
+        )
+        self.status_badge.configure(text=self._tr("status_on"), text_color="#34d399")
+        self.status_pill.configure(fg_color="#064e3b", border_color="#059669")
+        self._update_tray_state(active=True)
+
     def toggle_vpn(self):
+        with self._core_lock:
+            starting = self._is_starting
+        if starting:
+            self.stop_vpn()
+            return
         self.stop_vpn() if self._is_vpn_active() else self.start_vpn()
 
-    def _on_core_exited(self, proc: Optional[subprocess.Popen], session_id: int, code: int, recent_lines: list[str]) -> None:
-        if self._is_closing or session_id != self._vpn_session_id:
+    def _on_core_exited(
+        self,
+        proc: Optional[subprocess.Popen],
+        session_id: int,
+        code: int,
+        recent_lines: list[str],
+    ) -> None:
+        if self._is_closing:
             return
-        if proc is not None and self.proc is not proc:
-            return
-        self.proc = None
-        if cfg.IS_MAC:
-            self.mac_sb_pid = None
-        was_expected = session_id == self._stopping_session_id
+        with self._core_lock:
+            if session_id != self._vpn_session_id:
+                return
+            if proc is not None and self.proc is not None and self.proc is not proc:
+                return
+            if proc is not None and self.proc is proc:
+                self.proc = None
+            if cfg.IS_MAC:
+                self.mac_sb_pid = None
+            was_starting = self._is_starting
+            self._is_starting = False
+            was_expected = session_id == self._stopping_session_id
+        if proc is not None:
+            clear_core_pid(expected_pid=proc.pid)
+        elif cfg.IS_MAC:
+            clear_core_pid()
         self._reset_ui_stopped()
-        if not was_expected and code != 0:
-            err_line = f"exit code {code}"
-            for line in reversed(recent_lines):
-                if any(k in line.lower() for k in ("fatal", "error", "bind:", "permission", "failed", "invalid")):
-                    err_line = cfg.ANSI_ESCAPE_RE.sub("", line).strip()[:110]
-                    break
+        if not was_expected and (code != 0 or was_starting):
+            err_line = self._extract_error_line(recent_lines, code)
             prefix = "Ошибка ядра" if self.lang == "ru" else "Core error"
-            self.ip_result_label.configure(text=f"{prefix} ({code}): {err_line}", text_color="#f87171")
+            self.ip_result_label.configure(
+                text=f"{prefix} ({code}): {err_line}", text_color="#f87171"
+            )
 
     def start_vpn(self):
         if self._is_closing or self._is_vpn_active():
             return
+        with self._core_lock:
+            if self._is_starting:
+                return
         if self._restart_after_id:
             try:
                 self.after_cancel(self._restart_after_id)
@@ -1346,89 +2062,265 @@ class WireGuardSplitApp(ctk.CTk):
             messagebox.showerror(self._tr("err_sb_t"), self._tr("err_sb"))
             return
 
-        self.toggle_btn.configure(text=self._tr("btn_connecting"), state="disabled")
-        self.status_badge.configure(text=self._tr("status_starting"), text_color="#fbbf24")
-        self.update_idletasks()
         self._save_state()
-
         sb_config = build_singbox_config(
-            self.wg_data, self.selected_apps,
+            self.wg_data,
+            self.selected_apps,
             routing_mode=self.routing_mode,
             block_quic=self.block_quic_var.get(),
             domain_rules=self.domain_rules,
         )
-        cfg.GENERATED_CONFIG.write_text(json.dumps(sb_config, indent=2), encoding="utf-8")
+        try:
+            cfg.GENERATED_CONFIG.write_text(json.dumps(sb_config, indent=2), encoding="utf-8")
+        except Exception as exc:
+            messagebox.showerror("Config Error", str(exc))
+            self._log(f"[ERROR] Failed to write runtime config: {exc}")
+            return
 
-        self._vpn_session_id += 1
-        session_id = self._vpn_session_id
-        self._log(f"[GUI] Starting VPN [{self.profile_name}] (mode={self.routing_mode}, apps={len(self.selected_apps)}, domains={len(self.domain_rules)})...")
+        with self._core_lock:
+            self._vpn_session_id += 1
+            session_id = self._vpn_session_id
+            self._is_starting = True
+
+        profile_name = self.profile_name
+        routing_mode = self.routing_mode
+        apps_count = len(self.selected_apps)
+        domains_count = len(self.domain_rules)
+        config_path_str = str(cfg.GENERATED_CONFIG)
+
+        self._write_core_log_header(
+            session_id, profile_name, routing_mode, apps_count, domains_count
+        )
+        start_msg = (
+            f"[GUI] Starting VPN [{profile_name}] "
+            f"(mode={routing_mode}, apps={apps_count}, domains={domains_count})..."
+        )
+        self._log(start_msg)
+        self._append_core_log_text(session_id, start_msg)
+
+        self.toggle_btn.configure(text=self._tr("btn_connecting"), state="disabled")
+        self.status_badge.configure(text=self._tr("status_starting"), text_color="#fbbf24")
+        self.status_pill.configure(fg_color="#451a03", border_color="#d97706")
+        self.update_idletasks()
+
+        threading.Thread(
+            target=self._start_core_worker,
+            args=(singbox_bin, config_path_str, session_id),
+            daemon=True,
+            name=f"CoreStart-{session_id}",
+        ).start()
+
+    def _start_core_worker(self, singbox_bin: str, config_path_str: str, session_id: int) -> None:
+        check_flags = subprocess.CREATE_NO_WINDOW if cfg.IS_WIN else 0
+        try:
+            chk = subprocess.run(
+                [singbox_bin, "check", "-c", config_path_str],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                creationflags=check_flags,
+            )
+        except subprocess.TimeoutExpired:
+            err_msg = "sing-box check timed out (10s)"
+            self._log(f"[ERROR] {err_msg}")
+            self._append_core_log_text(session_id, f"[ERROR] {err_msg}")
+            self._post_ui(lambda m=err_msg: self._on_start_failed(session_id, m))
+            return
+        except Exception as exc:
+            err_msg = f"sing-box check failed: {exc}"
+            self._log(f"[ERROR] {err_msg}")
+            self._append_core_log_text(session_id, f"[ERROR] {err_msg}")
+            self._post_ui(lambda m=err_msg: self._on_start_failed(session_id, m))
+            return
+
+        if self._is_session_cancelled(session_id):
+            self._post_ui(lambda: self._finish_cancelled_start(session_id))
+            return
+
+        if chk.returncode != 0:
+            raw_out = "\n".join(
+                p for p in (chk.stdout, chk.stderr) if p and p.strip()
+            ).strip()
+            if not raw_out:
+                raw_out = f"exit code {chk.returncode}"
+            self._log(f"[ERROR] Config validation failed (code {chk.returncode}):")
+            self._append_core_log_text(
+                session_id, f"[ERROR] sing-box check failed (code {chk.returncode}):"
+            )
+            for line in raw_out.splitlines():
+                self._log(line)
+                self._append_core_log_text(session_id, line)
+            summary = self._extract_error_line(raw_out.splitlines(), chk.returncode)
+            self._post_ui(lambda s=summary: self._on_start_failed(session_id, s))
+            return
+
+        check_ok_msg = "[GUI] Config check passed."
+        self._log(check_ok_msg)
+        self._append_core_log_text(session_id, check_ok_msg)
 
         if cfg.IS_MAC:
             try:
                 cfg.MAC_CORE_LOG.write_text("", encoding="utf-8")
             except Exception:
                 pass
-            cmd = f"'{singbox_bin}' run -c '{cfg.GENERATED_CONFIG}' > '{cfg.MAC_CORE_LOG}' 2>&1 & echo $!"
-            res = subprocess.run(["osascript", "-e", f'do shell script "{cmd}" with administrator privileges'], capture_output=True, text=True)
-            if res.returncode != 0 or not res.stdout.strip().isdigit():
-                self._reset_ui_stopped()
-                self._log(f"[ERROR] macOS elevation failed: {res.stderr or res.stdout}")
+            if self._is_session_cancelled(session_id):
+                self._post_ui(lambda: self._finish_cancelled_start(session_id))
                 return
-            mac_pid = int(res.stdout.strip())
-            self.mac_sb_pid = mac_pid
-            threading.Thread(target=self._tail_mac_log, args=(mac_pid, session_id), daemon=True).start()
-        else:
-            flags = subprocess.CREATE_NO_WINDOW if cfg.IS_WIN else 0
+            cmd = (
+                f"{_sh_quote(singbox_bin)} run -c {_sh_quote(config_path_str)} "
+                f"> {_sh_quote(str(cfg.MAC_CORE_LOG))} 2>&1 & echo $!"
+            )
+            ok, out = _run_mac_admin_shell(cmd)
+            if not ok or not out.strip().isdigit():
+                err = (out or "Authorization cancelled").strip()
+                self._log(f"[ERROR] macOS elevation failed: {err}")
+                self._post_ui(lambda e=err: self._on_start_failed(session_id, e))
+                return
+            mac_pid = int(out.strip())
+            with self._core_lock:
+                cancelled = self._is_session_cancelled(session_id)
+                if not cancelled:
+                    self.mac_sb_pid = mac_pid
+                    save_core_pid(mac_pid)
+            if cancelled:
+                self._stop_mac_pid_safely(mac_pid)
+                self._post_ui(lambda: self._finish_cancelled_start(session_id))
+                return
+            threading.Thread(
+                target=self._tail_mac_log,
+                args=(mac_pid, session_id),
+                daemon=True,
+            ).start()
+            for _ in range(10):
+                if self._is_session_cancelled(session_id):
+                    return
+                if not self._is_pid_alive(mac_pid):
+                    return
+                time.sleep(0.1)
+            if self._is_session_cancelled(session_id):
+                return
+            self._post_ui(lambda: self._mark_ui_connected(session_id))
+            return
+
+        # Перед стартом убираем зависший sing-box только от предыдущей сессии WG Split VPN.
+        try:
+            cleaned = terminate_managed_singbox(timeout=2.0)
+            if cleaned:
+                stale_msg = f"[GUI] Stopped {cleaned} stale sing-box process(es)."
+                self._log(stale_msg)
+                self._append_core_log_text(session_id, stale_msg)
+        except Exception:
+            pass
+
+        flags = subprocess.CREATE_NO_WINDOW if cfg.IS_WIN else 0
+        proc = None
+        launch_err = None
+        with self._spawn_lock:
+            if self._is_session_cancelled(session_id):
+                self._post_ui(lambda: self._finish_cancelled_start(session_id))
+                return
             try:
                 proc = subprocess.Popen(
-                    [singbox_bin, "run", "-c", str(cfg.GENERATED_CONFIG)],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                    encoding="utf-8", errors="replace", creationflags=flags,
+                    [singbox_bin, "run", "-c", config_path_str],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=flags,
                 )
+                with self._core_lock:
+                    cancelled = self._is_session_cancelled(session_id)
+                    if not cancelled:
+                        self.proc = proc
+                        save_core_pid(proc.pid)
+                        if cfg.IS_WIN and self._job_handle:
+                            assign_pid_to_job(self._job_handle, proc.pid)
             except Exception as exc:
-                self._reset_ui_stopped()
-                messagebox.showerror("Launch Error", str(exc))
-                self._log(f"[ERROR] sing-box failed: {exc}")
-                return
-            self.proc = proc
-            threading.Thread(target=self._read_process_output, args=(proc, session_id), daemon=True).start()
+                launch_err = exc
+                cancelled = False
+        if launch_err is not None:
+            err_msg = f"sing-box launch failed: {launch_err}"
+            self._log(f"[ERROR] {err_msg}")
+            self._append_core_log_text(session_id, f"[ERROR] {err_msg}")
+            self._post_ui(lambda m=err_msg: self._on_start_failed(session_id, m))
+            return
+        if cancelled and proc is not None:
+            self._terminate_popen_safely(proc, timeout=2.0)
+            self._post_ui(lambda: self._finish_cancelled_start(session_id))
+            return
 
-        self.toggle_btn.configure(text=self._tr("btn_disconnect"), state="normal", fg_color="#dc2626", hover_color="#b91c1c", border_color="#ef4444")
-        self.status_badge.configure(text=self._tr("status_on"), text_color="#34d399")
-        self.status_pill.configure(fg_color="#064e3b", border_color="#059669")
-        self._update_tray_state(active=True)
+        threading.Thread(
+            target=self._read_process_output,
+            args=(proc, session_id),
+            daemon=True,
+        ).start()
+
+        for _ in range(10):
+            if self._is_session_cancelled(session_id):
+                return
+            if proc.poll() is not None:
+                return
+            time.sleep(0.1)
+
+        if self._is_session_cancelled(session_id):
+            return
+        self._post_ui(lambda: self._mark_ui_connected(session_id))
+
+    def _read_mac_log_chunk(self, pos: int, recent: collections.deque[str]) -> int:
+        try:
+            if cfg.MAC_CORE_LOG.is_file():
+                with open(cfg.MAC_CORE_LOG, "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+                    pos = f.tell()
+                    for line in chunk.splitlines():
+                        recent.append(line)
+                        self._log(line)
+        except Exception:
+            pass
+        return pos
 
     def _tail_mac_log(self, pid: int, session_id: int):
         pos = 0
         recent: collections.deque[str] = collections.deque(maxlen=25)
         while not self._is_closing and self.mac_sb_pid == pid:
-            try:
-                os.kill(pid, 0)
-            except PermissionError:
-                pass
-            except Exception:
+            if not self._is_pid_alive(pid):
                 break
-            try:
-                if cfg.MAC_CORE_LOG.is_file():
-                    with open(cfg.MAC_CORE_LOG, "r", encoding="utf-8", errors="replace") as f:
-                        f.seek(pos)
-                        chunk = f.read()
-                        pos = f.tell()
-                        for line in chunk.splitlines():
-                            recent.append(line)
-                            self._log(line)
-            except Exception:
-                pass
+            pos = self._read_mac_log_chunk(pos, recent)
             time.sleep(0.35)
+        self._read_mac_log_chunk(pos, recent)
         self._log("[GUI] Core exited.")
         self._post_ui(lambda: self._on_core_exited(None, session_id, 0, list(recent)))
 
     def _read_process_output(self, proc: subprocess.Popen, session_id: int):
         recent: collections.deque[str] = collections.deque(maxlen=25)
+        log_fp = None
+        if not cfg.IS_MAC:
+            try:
+                log_fp = open(
+                    cfg.CORE_LOG_FILE,
+                    "a",
+                    encoding="utf-8",
+                    errors="replace",
+                    buffering=1,
+                )
+            except Exception:
+                log_fp = None
         try:
             if proc.stdout:
                 for line in proc.stdout:
                     recent.append(line)
+                    clean_line = cfg.ANSI_ESCAPE_RE.sub("", line).rstrip()
+                    if log_fp is not None and clean_line:
+                        try:
+                            with self._core_log_lock:
+                                if session_id == self._vpn_session_id:
+                                    log_fp.write(clean_line + "\n")
+                        except Exception:
+                            pass
                     self._log(line)
         except Exception:
             pass
@@ -1436,7 +2328,20 @@ class WireGuardSplitApp(ctk.CTk):
             code = proc.wait()
         except Exception:
             code = -1
-        self._log(f"[GUI] Core exited (code {code}).")
+        exit_msg = f"[GUI] Core exited (code {code})."
+        if log_fp is not None:
+            try:
+                with self._core_log_lock:
+                    if session_id == self._vpn_session_id:
+                        log_fp.write(exit_msg + "\n")
+            except Exception:
+                pass
+            finally:
+                try:
+                    log_fp.close()
+                except Exception:
+                    pass
+        self._log(exit_msg)
         self._post_ui(lambda: self._on_core_exited(proc, session_id, code, list(recent)))
 
     def _reset_ui_stopped(self):
@@ -1445,7 +2350,13 @@ class WireGuardSplitApp(ctk.CTk):
         try:
             if not self.winfo_exists():
                 return
-            self.toggle_btn.configure(text=self._tr("btn_connect"), state="normal", fg_color="#16a34a", hover_color="#15803d", border_color="#22c55e")
+            self.toggle_btn.configure(
+                text=self._tr("btn_connect"),
+                state="normal",
+                fg_color="#16a34a",
+                hover_color="#15803d",
+                border_color="#22c55e",
+            )
             self.status_badge.configure(text=self._tr("status_off"), text_color="#94a3b8")
             self.status_pill.configure(fg_color="#1e2433", border_color="#2a344a")
             self._update_tray_state(active=False)
@@ -1459,32 +2370,36 @@ class WireGuardSplitApp(ctk.CTk):
             except Exception:
                 pass
             self._restart_after_id = None
-        self._stopping_session_id = self._vpn_session_id
+        with self._core_lock:
+            self._stopping_session_id = self._vpn_session_id
+            self._is_starting = False
+        acquired_spawn = self._spawn_lock.acquire(timeout=2.0)
+        try:
+            with self._core_lock:
+                proc = self.proc
+                self.proc = None
+                mac_pid = self.mac_sb_pid
+        finally:
+            if acquired_spawn:
+                self._spawn_lock.release()
         if cfg.IS_MAC:
-            pid = self.mac_sb_pid
-            if pid and self._is_vpn_active():
+            if mac_pid and self._is_pid_alive(mac_pid):
                 self._log("[GUI] Stopping VPN...")
-                subprocess.run(["osascript", "-e", f'do shell script "kill -TERM {pid}" with administrator privileges'], capture_output=True)
-                for _ in range(15):
-                    if not self._is_vpn_active():
-                        break
-                    time.sleep(0.2)
-            self.mac_sb_pid = None
+                self._stop_mac_pid_safely(mac_pid)
+            else:
+                clear_core_pid(expected_pid=mac_pid)
+            with self._core_lock:
+                if self.mac_sb_pid == mac_pid:
+                    self.mac_sb_pid = None
             self._reset_ui_stopped()
             return
-        proc = self.proc
-        self.proc = None
         if proc is not None and proc.poll() is None:
             self._log("[GUI] Stopping VPN...")
-            proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                try:
-                    proc.wait(timeout=1.5)
-                except Exception:
-                    pass
+        self._terminate_popen_safely(proc, timeout=3.0)
+        try:
+            terminate_managed_singbox(timeout=2.0)
+        except Exception:
+            pass
         self._reset_ui_stopped()
 
     def _on_close(self):
@@ -1514,13 +2429,9 @@ class WireGuardSplitApp(ctk.CTk):
                 except Exception:
                     pass
                 setattr(self, timer_attr, None)
-        self.stop_vpn()
-        if self._ipc_server:
-            try:
-                self._ipc_server.close()
-            except Exception:
-                pass
-            self._ipc_server = None
+        if cfg.IS_WIN:
+            unregister_windows_console_handler()
+        self._cleanup_core_sync(for_exit=True, timeout=3.0)
         if self.tray_icon:
             try:
                 self.tray_icon.stop()
@@ -1529,5 +2440,9 @@ class WireGuardSplitApp(ctk.CTk):
             self.tray_icon = None
         try:
             self.destroy()
+        except Exception:
+            pass
+        try:
+            self.quit()
         except Exception:
             pass

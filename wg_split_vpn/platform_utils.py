@@ -8,16 +8,19 @@ import sys
 import tkinter as tk
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+import psutil
 from PIL import Image, ImageDraw
 
 from .config import (
     APPDATA_ROOT,
     AUTOSTART_TASK_NAME,
     BUNDLE_DIR,
+    CORE_PID_FILE,
     ELEVATED_TASK_NAME,
     EXE_PATH,
+    GENERATED_CONFIG,
     IPC_PORT,
     IS_MAC,
     IS_WIN,
@@ -411,3 +414,307 @@ def find_ico_file() -> Optional[str]:
         return None
 
 
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_SET_QUOTA = 0x0100
+
+_CONSOLE_CTRL_HANDLER_REF = None
+
+
+if IS_WIN:
+    from ctypes import wintypes
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _kernel32 = ctypes.windll.kernel32
+    _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    _CTRL_HANDLER_FUNC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    _kernel32.SetConsoleCtrlHandler.argtypes = [_CTRL_HANDLER_FUNC, wintypes.BOOL]
+    _kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
+
+
+def create_kill_on_close_job() -> Optional[int]:
+    """Создаёт Windows Job Object с флагом KILL_ON_JOB_CLOSE для привязки sing-box.exe."""
+    if not IS_WIN:
+        return None
+    try:
+        job = _kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = _kernel32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            _kernel32.CloseHandle(job)
+            return None
+        return int(job)
+    except Exception:
+        return None
+
+
+def assign_pid_to_job(job_handle: Optional[int], pid: int) -> bool:
+    """Привязывает дочерний процесс по PID к Job Object."""
+    if not IS_WIN or not job_handle or not pid:
+        return False
+    proc_handle = None
+    try:
+        proc_handle = _kernel32.OpenProcess(
+            _PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, int(pid)
+        )
+        if not proc_handle:
+            return False
+        return bool(_kernel32.AssignProcessToJobObject(job_handle, proc_handle))
+    except Exception:
+        return False
+    finally:
+        if proc_handle:
+            try:
+                _kernel32.CloseHandle(proc_handle)
+            except Exception:
+                pass
+
+
+def close_job_handle(job_handle: Optional[int]) -> None:
+    """Закрывает дескриптор Job Object (Windows автоматически завершит оставшиеся процессы в нём)."""
+    if not IS_WIN or not job_handle:
+        return
+    try:
+        _kernel32.CloseHandle(job_handle)
+    except Exception:
+        pass
+
+
+def register_windows_console_handler(callback: Callable[[int], bool]) -> bool:
+    """Регистрирует обработчик закрытия консоли / Ctrl+C / завершения сессии Windows."""
+    global _CONSOLE_CTRL_HANDLER_REF
+    if not IS_WIN:
+        return False
+    try:
+        unregister_windows_console_handler()
+        cb = _CTRL_HANDLER_FUNC(lambda ctrl_type: bool(callback(int(ctrl_type))))
+        if _kernel32.SetConsoleCtrlHandler(cb, True):
+            _CONSOLE_CTRL_HANDLER_REF = cb
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def unregister_windows_console_handler() -> None:
+    """Снимает ранее зарегистрированный обработчик консольных событий Windows."""
+    global _CONSOLE_CTRL_HANDLER_REF
+    if not IS_WIN or _CONSOLE_CTRL_HANDLER_REF is None:
+        return
+    cb = _CONSOLE_CTRL_HANDLER_REF
+    _CONSOLE_CTRL_HANDLER_REF = None
+    try:
+        _kernel32.SetConsoleCtrlHandler(cb, False)
+    except Exception:
+        pass
+
+
+def save_core_pid(pid: int) -> None:
+    """Сохраняет PID запущенного sing-box в файл для адресной очистки при перезапуске/краше."""
+    try:
+        CORE_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CORE_PID_FILE.write_text(f"{int(pid)}\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def read_core_pid() -> Optional[int]:
+    """Читает PID из CORE_PID_FILE."""
+    try:
+        if not CORE_PID_FILE.is_file():
+            return None
+        raw = CORE_PID_FILE.read_text(encoding="utf-8").strip()
+        if raw.isdigit():
+            val = int(raw)
+            return val if val > 0 else None
+    except Exception:
+        pass
+    return None
+
+
+def clear_core_pid(expected_pid: Optional[int] = None) -> None:
+    """Удаляет CORE_PID_FILE (если задан expected_pid — только при совпадении)."""
+    try:
+        if expected_pid is not None:
+            cur = read_core_pid()
+            if cur is not None and cur != expected_pid:
+                return
+        CORE_PID_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _norm_path_cmp(raw: str) -> str:
+    return os.path.normcase(str(raw).strip().strip('"')).replace("\\", "/")
+
+
+def _is_managed_singbox_process(
+    proc: psutil.Process, target_cfg_paths: set[str]
+) -> bool:
+    """Проверяет, что процесс — это именно наш sing-box, запущенный с singbox_runtime.json."""
+    try:
+        info = proc.info if hasattr(proc, "info") and isinstance(proc.info, dict) else {}
+        name = (info.get("name") or "").strip().lower()
+        cmdline = info.get("cmdline")
+        if not name:
+            try:
+                name = proc.name().strip().lower()
+            except Exception:
+                name = ""
+        if cmdline is None:
+            try:
+                cmdline = proc.cmdline()
+            except Exception:
+                cmdline = []
+        is_sb_name = name in ("sing-box", "sing-box.exe")
+        if not is_sb_name and cmdline:
+            exe_base = os.path.basename(_norm_path_cmp(cmdline[0])).lower()
+            is_sb_name = exe_base in ("sing-box", "sing-box.exe")
+        if not is_sb_name or not cmdline:
+            return False
+
+        for arg in cmdline[1:]:
+            if not arg or arg.startswith("-"):
+                continue
+            norm_arg = _norm_path_cmp(arg)
+            if norm_arg in target_cfg_paths:
+                return True
+            if norm_arg.endswith(".json"):
+                try:
+                    resolved = _norm_path_cmp(str(Path(arg).resolve()))
+                    if resolved in target_cfg_paths:
+                        return True
+                except Exception:
+                    pass
+        return False
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return False
+    except Exception:
+        return False
+
+
+def terminate_managed_singbox(
+    exclude_pid: Optional[int] = None,
+    timeout: float = 2.5,
+) -> int:
+    """Завершает только экземпляры sing-box, запущенные с конфигом WG Split VPN."""
+    target_cfg_paths = {_norm_path_cmp(str(GENERATED_CONFIG))}
+    try:
+        target_cfg_paths.add(_norm_path_cmp(str(GENERATED_CONFIG.resolve())))
+    except Exception:
+        pass
+
+    candidates: dict[int, psutil.Process] = {}
+
+    saved_pid = read_core_pid()
+    if saved_pid and saved_pid != exclude_pid:
+        try:
+            proc = psutil.Process(saved_pid)
+            if _is_managed_singbox_process(proc, target_cfg_paths):
+                candidates[saved_pid] = proc
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+
+    try:
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            pid = proc.info.get("pid")
+            if not pid or pid == exclude_pid or pid in candidates:
+                continue
+            if _is_managed_singbox_process(proc, target_cfg_paths):
+                candidates[pid] = proc
+    except Exception:
+        pass
+
+    if not candidates:
+        if exclude_pid is None:
+            clear_core_pid()
+        return 0
+
+    targets: dict[int, psutil.Process] = {}
+    for proc in candidates.values():
+        targets[proc.pid] = proc
+        try:
+            for child in proc.children(recursive=True):
+                if child.pid != exclude_pid:
+                    targets[child.pid] = child
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+
+    procs_to_stop = list(targets.values())
+    for proc in procs_to_stop:
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+
+    _, alive = psutil.wait_procs(procs_to_stop, timeout=max(0.2, timeout))
+    if alive:
+        for proc in alive:
+            try:
+                proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                pass
+        psutil.wait_procs(alive, timeout=1.0)
+
+    if exclude_pid is None:
+        clear_core_pid()
+    elif saved_pid and saved_pid != exclude_pid and saved_pid in candidates:
+        clear_core_pid(expected_pid=saved_pid)
+
+    return len(candidates)

@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from . import __version__ as APP_VERSION
+
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
@@ -24,6 +26,8 @@ PROFILES_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = APPDATA_ROOT / "state.json"
 LEGACY_CONF_FILE = APPDATA_ROOT / "profile.conf"
 GENERATED_CONFIG = APPDATA_ROOT / "singbox_runtime.json"
+CORE_LOG_FILE = APPDATA_ROOT / "singbox_core.log"
+CORE_PID_FILE = APPDATA_ROOT / "singbox.pid"
 MAC_CORE_LOG = Path("/tmp/wgsplit_singbox.log")
 MAC_PLIST_PATH = (
     Path.home() / "Library" / "LaunchAgents" / "com.daniilnadeo.wgsplitvpn.plist"
@@ -189,7 +193,7 @@ TRANSLATIONS = {
         "chk_quic": "Block QUIC (UDP 443) for reliable YouTube & video",
         "open_domains_btn": "Manage domain rules →",
         "open_dir_btn": f"Open profiles & config folder ({CONFIG_DIR_DISPLAY})",
-        "about_line": "WG Split VPN  •  Powered by sing-box  •  GPL-3.0",
+        "about_line": f"WG Split VPN v{APP_VERSION}  •  Powered by sing-box  •  GPL-3.0",
         "log_hdr": "sing-box core diagnostic log",
         "copy_log_btn": "Copy log",
         "clear_log_btn": "Clear",
@@ -211,6 +215,12 @@ TRANSLATIONS = {
         "err_no_targets": "Add at least one app or VPN domain, or switch to All Traffic mode.",
         "err_sb_t": "sing-box missing",
         "err_sb": "sing-box binary was not found in the application bundle.",
+        "ctx_undo": "Undo",
+        "ctx_redo": "Redo",
+        "ctx_cut": "Cut",
+        "ctx_copy": "Copy",
+        "ctx_paste": "Paste",
+        "ctx_select_all": "Select All",
     },
     "ru": {
         "nav_home": "Главная",
@@ -303,7 +313,7 @@ TRANSLATIONS = {
         "chk_quic": "Блокировать QUIC (UDP 443) для стабильного YouTube",
         "open_domains_btn": "Правила доменов →",
         "open_dir_btn": f"Открыть папку профилей и настроек ({CONFIG_DIR_DISPLAY})",
-        "about_line": "WG Split VPN  •  Ядро sing-box  •  Лицензия GPL-3.0",
+        "about_line": f"WG Split VPN v{APP_VERSION}  •  Ядро sing-box  •  Лицензия GPL-3.0",
         "log_hdr": "Технический лог ядра sing-box",
         "copy_log_btn": "Копировать лог",
         "clear_log_btn": "Очистить",
@@ -325,6 +335,12 @@ TRANSLATIONS = {
         "err_no_targets": "Добавьте хотя бы одно приложение или домен для VPN, либо выберите «Весь трафик».",
         "err_sb_t": "sing-box не найден",
         "err_sb": "Не найден бинарник sing-box.",
+        "ctx_undo": "Отменить",
+        "ctx_redo": "Повторить",
+        "ctx_cut": "Вырезать",
+        "ctx_copy": "Копировать",
+        "ctx_paste": "Вставить",
+        "ctx_select_all": "Выделить всё",
     },
 }
 
@@ -360,10 +376,8 @@ def normalize_domain_entry(raw_token: str) -> Optional[str]:
         token = token.rsplit(":", 1)[0]
     token = token.strip().rstrip(".")
     # Убираем wildcard-префикс (*.)
-    had_leading_dot = token.startswith(".")
     while token.startswith("*."):
         token = token[2:]
-        had_leading_dot = True
     token = token.lstrip(".")
     if not token or any(ch.isspace() for ch in token):
         return None
@@ -487,16 +501,19 @@ def parse_wg_conf(conf_text: str) -> dict:
         server_host, port_str = endpoint_raw.rsplit(":", 1)
         server_port = int(port_str)
 
-    dns_server = "1.1.1.1"
+    dns_servers: list[str] = []
     if "dns" in iface:
         for candidate in iface["dns"].split(","):
             candidate = candidate.strip()
             try:
-                ipaddress.ip_address(candidate)
-                dns_server = candidate
-                break
+                ip_obj = ipaddress.ip_address(candidate)
+                norm_ip = str(ip_obj)
+                if norm_ip not in dns_servers:
+                    dns_servers.append(norm_ip)
             except ValueError:
                 continue
+    if not dns_servers:
+        dns_servers = ["1.1.1.1"]
 
     raw_mtu = int(iface["mtu"]) if iface.get("mtu", "").isdigit() else 1280
     safe_mtu = min(raw_mtu, 1280)
@@ -516,7 +533,8 @@ def parse_wg_conf(conf_text: str) -> dict:
     return {
         "private_key": iface["privatekey"],
         "addresses": normalized_addresses,
-        "dns": dns_server,
+        "dns": dns_servers[0],
+        "dns_servers": dns_servers,
         "mtu": safe_mtu,
         "public_key": peer["publickey"],
         "preshared_key": peer.get("presharedkey") or None,

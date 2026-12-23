@@ -2,6 +2,7 @@ import ipaddress
 import random
 import re
 import socket
+import ssl
 from typing import Optional
 
 from .config import (
@@ -11,6 +12,35 @@ from .config import (
     domain_to_idna,
     normalize_domain_entry,
 )
+
+DOH_CAPABLE_IPS = frozenset(
+    {
+        "1.1.1.1",
+        "1.0.0.1",
+        "8.8.8.8",
+        "8.8.4.4",
+        "9.9.9.9",
+        "149.112.112.112",
+        "2606:4700:4700::1111",
+        "2606:4700:4700::1001",
+        "2001:4860:4860::8888",
+        "2001:4860:4860::8844",
+        "2620:fe::fe",
+        "2620:fe::9",
+    }
+)
+
+_SOCKS5_ERRORS = {
+    0x01: "general SOCKS error",
+    0x02: "connection not allowed",
+    0x03: "network unreachable",
+    0x04: "host unreachable",
+    0x05: "connection refused",
+    0x06: "TTL expired",
+    0x07: "command not supported",
+    0x08: "address type not supported",
+}
+
 
 def _split_mac_targets(targets: list[str]) -> tuple[list[str], list[str]]:
     """Разделяет цели на имена процессов и regex-пути для .app бандлов macOS."""
@@ -33,6 +63,54 @@ def _split_mac_targets(targets: list[str]) -> tuple[list[str], list[str]]:
         else:
             proc_names.append(clean)
     return proc_names, path_regexes
+
+
+def _pick_vpn_dns_ip(wg: dict, has_ipv6: bool) -> str:
+    """Выбирает первый совместимый по версии IP адрес DNS из профиля WireGuard."""
+    candidates: list[str] = []
+    raw_list = wg.get("dns_servers")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            val = str(item).strip()
+            if val and val not in candidates:
+                candidates.append(val)
+    fallback_single = str(wg.get("dns", "")).strip()
+    if fallback_single and fallback_single not in candidates:
+        candidates.append(fallback_single)
+
+    if not has_ipv6:
+        for ip_str in candidates:
+            try:
+                if ipaddress.ip_address(ip_str).version == 4:
+                    return ip_str
+            except ValueError:
+                continue
+        return "1.1.1.1"
+
+    return candidates[0] if candidates else "1.1.1.1"
+
+
+def _build_dns_server(
+    tag: str, server_ip: str, detour: Optional[str] = None
+) -> dict:
+    """Для известных публичных IP использует DoH (TCP/443), для частных/прочих — UDP."""
+    if server_ip in DOH_CAPABLE_IPS:
+        server_cfg: dict = {
+            "type": "https",
+            "tag": tag,
+            "server": server_ip,
+            "server_port": 443,
+            "path": "/dns-query",
+        }
+    else:
+        server_cfg = {
+            "type": "udp",
+            "tag": tag,
+            "server": server_ip,
+        }
+    if detour:
+        server_cfg["detour"] = detour
+    return server_cfg
 
 
 def build_singbox_config(
@@ -148,6 +226,8 @@ def build_singbox_config(
         _append_target_rules({"outbound": "wg-out"})
         route_final = "direct"
 
+    vpn_dns_ip = _pick_vpn_dns_ip(wg, has_ipv6)
+
     return {
         "log": {
             "level": "info",
@@ -156,17 +236,9 @@ def build_singbox_config(
         "dns": {
             "strategy": "ipv4_only" if not has_ipv6 else "prefer_ipv4",
             "servers": [
-                {
-                    "type": "udp",
-                    "tag": "dns-vpn",
-                    "server": wg["dns"],
-                    "detour": "wg-out",
-                },
-                {
-                    "type": "udp",
-                    "tag": "dns-direct",
-                    "server": "1.1.1.1",
-                },
+                _build_dns_server("dns-vpn", vpn_dns_ip, detour="wg-out"),
+                # dns-direct без detour: в sing-box 1.12+ прямой dialer используется по умолчанию.
+                _build_dns_server("dns-direct", "1.1.1.1"),
             ],
             "rules": dns_rules,
             "final": "dns-vpn",
@@ -193,12 +265,15 @@ def build_singbox_config(
             {
                 "type": "direct",
                 "tag": "direct",
+                # Непустой DialerOptions нужен, чтобы sing-box 1.12+ не отклонял detour="direct" у wg-out.
+                "connect_timeout": "10s",
             }
         ],
         "endpoints": [
             {
                 "type": "wireguard",
                 "tag": "wg-out",
+                "detour": "direct",
                 "system": False,
                 "mtu": wg["mtu"],
                 "address": wg["addresses"],
@@ -216,30 +291,136 @@ def build_singbox_config(
     }
 
 
-def fetch_ip_via_socks5(proxy_port: int = PROBE_SOCKS_PORT, timeout: float = 7.0) -> str:
-    with socket.create_connection(("127.0.0.1", proxy_port), timeout=timeout) as s:
-        s.sendall(b"\x05\x01\x00")
-        if s.recv(2) != b"\x05\x00":
-            raise RuntimeError("SOCKS probe error")
-        host = b"api.ipify.org"
-        req = b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (80).to_bytes(2, "big")
-        s.sendall(req)
-        resp = s.recv(10)
-        if len(resp) < 2 or resp[1] != 0x00:
-            raise RuntimeError("No handshake from WG server")
-        s.sendall(b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n")
-        chunks = []
-        while True:
-            data = s.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
-    raw = b"".join(chunks).decode("utf-8", errors="replace")
-    body = raw.split("\r\n\r\n", 1)[-1].strip()
-    if not body:
-        raise RuntimeError("Empty response")
-    return body
+def _recv_exact(sock: socket.socket, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = sock.recv(count - len(buf))
+        if not chunk:
+            raise RuntimeError("SOCKS5 connection closed prematurely")
+        buf.extend(chunk)
+    return bytes(buf)
 
+
+def _socks5_connect(
+    proxy_port: int, target: str, port: int, timeout: float, is_ipv4: bool = False
+) -> socket.socket:
+    sock = socket.create_connection(("127.0.0.1", proxy_port), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        sock.sendall(b"\x05\x01\x00")
+        if _recv_exact(sock, 2) != b"\x05\x00":
+            raise RuntimeError("SOCKS5 probe handshake error")
+        if is_ipv4:
+            req = (
+                b"\x05\x01\x00\x01"
+                + socket.inet_aton(target)
+                + port.to_bytes(2, "big")
+            )
+        else:
+            host_bytes = target.encode("ascii")
+            req = (
+                b"\x05\x01\x00\x03"
+                + bytes([len(host_bytes)])
+                + host_bytes
+                + port.to_bytes(2, "big")
+            )
+        sock.sendall(req)
+        hdr = _recv_exact(sock, 4)
+        if hdr[0] != 0x05:
+            raise RuntimeError("Invalid SOCKS5 reply version")
+        if hdr[1] != 0x00:
+            detail = _SOCKS5_ERRORS.get(hdr[1], f"code {hdr[1]}")
+            raise RuntimeError(f"SOCKS5 connect failed: {detail}")
+        atyp = hdr[3]
+        if atyp == 0x01:
+            _recv_exact(sock, 6)
+        elif atyp == 0x04:
+            _recv_exact(sock, 18)
+        elif atyp == 0x03:
+            dlen = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, dlen + 2)
+        else:
+            raise RuntimeError(f"Unknown SOCKS5 address type: {atyp}")
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+def _read_http_body(sock: socket.socket) -> str:
+    chunks: list[bytes] = []
+    while True:
+        data = sock.recv(4096)
+        if not data:
+            break
+        chunks.append(data)
+    raw = b"".join(chunks).decode("utf-8", errors="replace")
+    return raw.split("\r\n\r\n", 1)[-1].strip()
+
+
+def _fetch_ip_trace_no_dns(proxy_port: int, timeout: float) -> tuple[str, bool]:
+    """Проверяет туннель по IPv4 1.1.1.1:443 без DNS. Возвращает (ip, tcp_ok)."""
+    tcp_ok = False
+    raw_sock = _socks5_connect(proxy_port, "1.1.1.1", 443, timeout, is_ipv4=True)
+    tcp_ok = True
+    try:
+        ctx = ssl.create_default_context()
+        with ctx.wrap_socket(raw_sock, server_hostname="1.1.1.1") as tls_sock:
+            tls_sock.settimeout(timeout)
+            tls_sock.sendall(
+                b"GET /cdn-cgi/trace HTTP/1.0\r\n"
+                b"Host: 1.1.1.1\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            body = _read_http_body(tls_sock)
+    except Exception:
+        try:
+            raw_sock.close()
+        except Exception:
+            pass
+        return "", tcp_ok
+
+    for line in body.splitlines():
+        if line.startswith("ip="):
+            candidate = line.split("=", 1)[1].strip()
+            try:
+                return str(ipaddress.ip_address(candidate)), tcp_ok
+            except ValueError:
+                break
+    return "", tcp_ok
+
+
+def fetch_ip_via_socks5(
+    proxy_port: int = PROBE_SOCKS_PORT, timeout: float = 7.0
+) -> str:
+    # 1. Прямая проверка по IP (без DNS) сразу показывает живость туннеля WireGuard.
+    tunnel_tcp_ok = False
+    trace_err: Optional[Exception] = None
+    try:
+        ip_val, tunnel_tcp_ok = _fetch_ip_trace_no_dns(proxy_port, min(timeout, 5.0))
+        if ip_val:
+            return ip_val
+    except Exception as exc:
+        trace_err = exc
+
+    # 2. Резервная проверка по api.ipify.org:80 (если 1.1.1.1:443 недоступен или сбой TLS).
+    try:
+        with _socks5_connect(
+            proxy_port, "api.ipify.org", 80, timeout, is_ipv4=False
+        ) as s:
+            s.sendall(
+                b"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n"
+            )
+            body = _read_http_body(s)
+        if not body:
+            raise RuntimeError("Empty response")
+        return str(ipaddress.ip_address(body))
+    except Exception as dns_exc:
+        if tunnel_tcp_ok:
+            raise RuntimeError(f"Tunnel reachable, DNS/IP check failed ({dns_exc})")
+        if trace_err is not None:
+            raise RuntimeError(f"WG tunnel unreachable ({trace_err})")
+        raise RuntimeError(f"WG tunnel unreachable ({dns_exc})")
 
 
 def _domain_matches_suffix(host_ascii: str, suffix_ascii: str) -> bool:
