@@ -53,3 +53,43 @@ Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per
    Because the app is open-source and not notarized with a paid Apple Developer ID, macOS will block the first launch with *"app is damaged"* or *"cannot be verified"*. Open **Terminal** and run:
    ```bash
    xattr -cr "/Applications/WG Split VPN.app"
+   ```
+4. Launch **WG Split VPN** from **Applications**, click **`+ .conf`** to import your WireGuard config, and click **Connect VPN** (macOS will ask for your administrator password to create the TUN interface).
+
+## Building from Source
+
+### Prerequisites
+- Windows 10/11 (x64) or macOS (Apple Silicon / Intel)
+- Python 3.11+
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, for building the Windows setup wizard)
+- `sing-box` binary from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases)
+
+### Windows
+```powershell
+git clone https://github.com/DaniilNadeo/wg-split-vpn.git
+cd wg-split-vpn
+pip install -r requirements.txt
+
+# Place sing-box.exe in the project root, then run:
+python -m PyInstaller --noconfirm --clean --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
+```
+
+The standalone build will be created in `dist\WG-Split-VPN\`.
+
+### macOS
+```bash
+git clone https://github.com/DaniilNadeo/wg-split-vpn.git
+cd wg-split-vpn
+pip install -r requirements.txt pyobjc-framework-Cocoa
+
+# Place the darwin sing-box binary in the project root, then run:
+python -m PyInstaller --noconfirm --clean --onedir --windowed --name "WG Split VPN" --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box:." app.py
+codesign --force --deep --sign - "dist/WG Split VPN.app"
+```
+
+## Credits & License
+
+- Tunneling and process-based routing engine: [SagerNet/sing-box](https://github.com/SagerNet/sing-box) (GPL-3.0).
+- GUI framework: [TomSchimansky/CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
+
+This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.
