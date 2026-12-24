@@ -1,7 +1,7 @@
 ﻿# WG Split VPN
 ![WG Split VPN](assets/social-preview.png)
 
-Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per-app and domain-based split tunneling** (Include / Exclude modes), multi-profile management, and a real-time Route Inspector. Powered by `sing-box`.
+Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per-app and domain-based split tunneling** (Include / Exclude / Domains-only), multi-profile management, and a real-time Route Inspector. Powered by `sing-box`.
 
 ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%26%20macOS-0078D6.svg)
@@ -10,16 +10,17 @@ Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per
 ## Features
 
 - **3 Routing Modes:**
-  - **Include Apps:** Route only selected applications (e.g., Chrome, Telegram, Discord) through WireGuard while keeping the rest of the system direct.
+  - **Include Apps:** Route only selected applications (e.g., Chrome, Telegram, Discord) through WireGuard while keeping the rest of the system direct — or leave the app list empty for **domain-only** routing.
   - **Exclude Apps:** Route all system traffic through WireGuard except selected apps (e.g., Steam, local tools).
   - **All Traffic:** Classic full-tunnel WireGuard mode.
-- **Domain-Based Routing:** Add custom **Via VPN** or **Direct** rules for domains, URLs, and TLDs (e.g., `.ru`, `.рф`, `youtube.com`). Domain rules take priority over app rules.
-- **Built-in Route Inspector:** Test any domain or URL in real time against your active rules, with an app selector dropdown to verify per-browser routing and a hover tooltip for full rule details.
+- **Standalone Domain-Based Routing:** Add custom **Via VPN** or **Direct** rules for domains, URLs, and TLDs (e.g., `.ru`, `.рф`, `youtube.com`). Domain rules take priority over app rules and work across browsers even with 0 apps selected.
+- **Built-in Route Inspector:** Test any domain, URL, IP, or process in real time against your active rules, with an app selector dropdown and hover tooltips for full rule details.
+- **Live Rule Reload & DNS Flush:** Updating routing mode, apps, domains, or QUIC settings automatically reloads `sing-box` in the background and flushes the system DNS cache.
 - **Multi-Profile Support:** Import multiple `.conf` files and switch between servers in one click.
 - **Dual IP Check:** Verify both your direct IP and tunnel IP simultaneously right from the Home tab.
 - **QUIC (UDP 443) Blocking:** Optional toggle to prevent HTTP/3 fallback issues and stabilize video streaming.
 - **System Tray & Autostart:** Minimizes to the system tray with a live status indicator (green/red), single-instance IPC focus, and silent UAC-free autostart via Windows Task Scheduler.
-- **Bilingual UI:** Built-in **English** and **Russian** interface (`EN / RU` toggle).
+- **Bilingual UI:** Built-in **English** and **Russian** interface (switchable in **Settings**).
 
 ## Screenshots
 
@@ -52,43 +53,3 @@ Lightweight desktop GUI client for **WireGuard** on Windows and macOS with **per
    Because the app is open-source and not notarized with a paid Apple Developer ID, macOS will block the first launch with *"app is damaged"* or *"cannot be verified"*. Open **Terminal** and run:
    ```bash
    xattr -cr "/Applications/WG Split VPN.app"
-   ```
-4. Launch **WG Split VPN** from **Applications**, click **`+ .conf`** to import your WireGuard config, and click **Connect VPN** (macOS will ask for your administrator password to create the TUN interface).
-
-## Building from Source
-
-### Prerequisites
-- Windows 10/11 (x64) or macOS (Apple Silicon / Intel)
-- Python 3.11+
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, for building the Windows setup wizard)
-- `sing-box` binary from [SagerNet/sing-box releases](https://github.com/SagerNet/sing-box/releases)
-
-### Windows
-```powershell
-git clone [https://github.com/DaniilNadeo/wg-split-vpn.git](https://github.com/DaniilNadeo/wg-split-vpn.git)
-cd wg-split-vpn
-pip install -r requirements.txt
-
-# Place sing-box.exe in the project root, then run:
-python -m PyInstaller --noconfirm --clean --onedir --windowed --icon "app.ico" --name "WG-Split-VPN" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box.exe;." --add-data "app.ico;." app.py
-```
-
-The standalone build will be created in `dist\WG-Split-VPN\`.
-
-### macOS
-```bash
-git clone [https://github.com/DaniilNadeo/wg-split-vpn.git](https://github.com/DaniilNadeo/wg-split-vpn.git)
-cd wg-split-vpn
-pip install -r requirements.txt pyobjc-framework-Cocoa
-
-# Place the darwin sing-box binary in the project root, then run:
-python -m PyInstaller --noconfirm --clean --onedir --windowed --name "WG Split VPN" --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn" --collect-all customtkinter --collect-all wg_split_vpn --add-binary "sing-box:." app.py
-codesign --force --deep --sign - "dist/WG Split VPN.app"
-```
-
-## Credits & License
-
-- Tunneling and process-based routing engine: [SagerNet/sing-box](https://github.com/SagerNet/sing-box) (GPL-3.0).
-- GUI framework: [TomSchimansky/CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
-
-This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.
