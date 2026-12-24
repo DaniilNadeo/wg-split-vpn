@@ -36,7 +36,8 @@ class ProcessPickerModal(ctk.CTkToplevel):
         ctk.CTkLabel(
             self,
             text=tr["modal_hdr"],
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=13, weight="bold"),
+            text_color="#f1f5f9",
         ).pack(padx=16, pady=(14, 8), anchor="w")
 
         self.search_var = ctk.StringVar()
@@ -47,6 +48,7 @@ class ProcessPickerModal(ctk.CTkToplevel):
             placeholder_text=tr["modal_search"],
             corner_radius=12,
             height=34,
+            font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
             fg_color=cfg.BG_CARD,
             border_color=cfg.BTN_BORDER,
         )
@@ -76,10 +78,12 @@ class ProcessPickerModal(ctk.CTkToplevel):
             width=105,
             height=32,
             corner_radius=16,
+            font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
             fg_color=cfg.BTN_BG,
             hover_color=cfg.BTN_HOVER,
             border_width=1,
             border_color=cfg.BTN_BORDER,
+            text_color="#e2e8f0",
             command=self.destroy,
         ).pack(side="right", padx=(8, 0))
 
@@ -89,10 +93,12 @@ class ProcessPickerModal(ctk.CTkToplevel):
             width=115,
             height=32,
             corner_radius=16,
+            font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
             fg_color=cfg.ACCENT_BG,
             hover_color=cfg.ACCENT_HOVER,
             border_width=1,
             border_color=cfg.ACCENT_BORDER,
+            text_color="#ffffff",
             command=self._apply,
         ).pack(side="right")
 
@@ -116,6 +122,7 @@ class ProcessPickerModal(ctk.CTkToplevel):
             cb = ctk.CTkCheckBox(
                 self.scroll,
                 text=name,
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
                 variable=self.vars[name],
                 corner_radius=6,
             )
@@ -142,21 +149,24 @@ def build_apps_tab(app, parent: tk.Frame) -> None:
         values=[app._tr("mode_include"), app._tr("mode_exclude")],
         height=30,
         corner_radius=12,
+        dynamic_resizing=False,
         fg_color="#0f131d",
         unselected_color=cfg.BTN_BG,
         unselected_hover_color=cfg.BTN_HOVER,
         selected_color=cfg.ACCENT_BG,
         selected_hover_color=cfg.ACCENT_HOVER,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        text_color="#e2e8f0",
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         command=app._on_apps_tab_direction_change,
     )
-    app.apps_direction_selector.pack(fill="x", padx=12, pady=(10, 4))
+    app.apps_direction_selector.pack(fill="x", padx=12, pady=(8, 4))
+    app._equalize_segmented_button(app.apps_direction_selector, "apps_dir")
 
     app.apps_hint_lbl = ctk.CTkLabel(
         top_mode_card,
         text="",
         height=18,
-        font=ctk.CTkFont(size=12),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
         text_color="#94a3b8",
         anchor="w",
     )
@@ -169,6 +179,7 @@ def build_apps_tab(app, parent: tk.Frame) -> None:
         manual_row,
         height=32,
         corner_radius=12,
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
         fg_color=cfg.BG_CARD,
         border_color=cfg.BTN_BORDER,
     )
@@ -181,46 +192,52 @@ def build_apps_tab(app, parent: tk.Frame) -> None:
         width=100,
         height=32,
         corner_radius=16,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.ACCENT_BG,
         hover_color=cfg.ACCENT_HOVER,
         border_width=1,
         border_color=cfg.ACCENT_BORDER,
+        text_color="#ffffff",
         command=app._add_manual_app,
     )
     app.add_app_btn.pack(side="right")
 
     pick_row = tk.Frame(parent, bg=cfg.BG_ROOT)
     pick_row.pack(fill="x", pady=(0, 8))
+    pick_row.grid_columnconfigure(0, weight=1, uniform="apps_pick")
+    pick_row.grid_columnconfigure(1, weight=1, uniform="apps_pick")
 
     app.pick_proc_btn = ctk.CTkButton(
         pick_row,
         text="",
+        width=1,
         height=28,
         corner_radius=14,
-        font=ctk.CTkFont(size=12),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color=cfg.BTN_HOVER,
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
         command=app._open_process_picker,
     )
-    app.pick_proc_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+    app.pick_proc_btn.grid(row=0, column=0, padx=(0, 3), sticky="ew")
 
     app.pick_exe_btn = ctk.CTkButton(
         pick_row,
         text="",
+        width=1,
         height=28,
-        width=155,
         corner_radius=14,
-        font=ctk.CTkFont(size=12),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color=cfg.BTN_HOVER,
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
         command=app._pick_exe_file,
     )
-    app.pick_exe_btn.pack(side="right")
+    app.pick_exe_btn.grid(row=0, column=1, padx=(3, 0), sticky="ew")
 
     app.apps_scroll = ctk.CTkScrollableFrame(
         parent,

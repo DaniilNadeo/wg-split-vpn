@@ -52,6 +52,14 @@ ACCENT_BG = "#2563eb"
 ACCENT_HOVER = "#1d4ed8"
 ACCENT_BORDER = "#3b82f6"
 
+UI_FONT_FAMILY = "Segoe UI" if IS_WIN else "Helvetica"
+CONNECT_FG = "#16a34a"
+CONNECT_FG_BUSY = "#15803d"
+CONNECT_HOVER = "#15803d"
+CONNECT_BORDER = "#22c55e"
+CONNECT_TEXT = "#ffffff"
+CONNECT_TEXT_DISABLED = "#ffffff"
+
 if getattr(sys, "frozen", False):
     EXE_PATH = Path(sys.executable).resolve()
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", EXE_PATH.parent))
@@ -127,6 +135,7 @@ TRANSLATIONS = {
         "mode_all": "All Traffic",
         "sum_all": "All traffic via VPN{dom}",
         "sum_inc_empty": "0 apps selected{dom}",
+        "sum_inc_dom_only": "Domains only{dom}",
         "sum_inc": "Via VPN ({count}): {list}{dom}",
         "sum_exc_empty": "0 apps excluded{dom}",
         "sum_exc": "Excluded ({count}): {list}{dom}",
@@ -138,8 +147,8 @@ TRANSLATIONS = {
         "ip_res_on": "VPN: {vpn}   |   Direct: {direct}",
         "ip_res_err": "VPN: error ({err})   |   Direct: {direct}",
         "ip_res_off": "VPN is off   |   Direct IP: {direct}",
-        "apps_hint_inc": "Selected apps use VPN (all other traffic goes direct):",
-        "apps_hint_exc": "Selected apps bypass VPN directly (all other traffic uses VPN):",
+        "apps_hint_inc": "Selected apps use VPN (domain rules also work with 0 apps):",
+        "apps_hint_exc": "Selected apps bypass VPN directly (domain rules take priority):",
         "apps_hint_all": "All Traffic mode is active (switch to Include/Exclude to filter apps):",
         "apps_placeholder": "App or process (e.g. Safari.app, Telegram)..."
         if IS_MAC
@@ -182,6 +191,7 @@ TRANSLATIONS = {
         "badge_vpn": "VPN",
         "badge_direct": "DIRECT",
         "set_startup_hdr": "Startup & Window Behavior",
+        "lang_lbl": "Language:",
         "chk_autostart": "Launch at macOS login (minimized to menu bar)"
         if IS_MAC
         else "Launch at Windows startup (minimized to tray)",
@@ -247,6 +257,7 @@ TRANSLATIONS = {
         "mode_all": "Весь трафик",
         "sum_all": "Весь трафик через VPN{dom}",
         "sum_inc_empty": "Приложений: 0{dom}",
+        "sum_inc_dom_only": "Только домены{dom}",
         "sum_inc": "VPN ({count}): {list}{dom}",
         "sum_exc_empty": "Исключений: 0{dom}",
         "sum_exc": "Мимо ({count}): {list}{dom}",
@@ -258,8 +269,8 @@ TRANSLATIONS = {
         "ip_res_on": "VPN: {vpn}   |   Прямой: {direct}",
         "ip_res_err": "VPN: ошибка ({err})   |   Прямой: {direct}",
         "ip_res_off": "VPN отключён   |   Прямой IP: {direct}",
-        "apps_hint_inc": "Выбранные приложения идут через VPN (остальные напрямую):",
-        "apps_hint_exc": "Выбранные приложения идут напрямую (всё остальное через VPN):",
+        "apps_hint_inc": "Выбранные приложения через VPN (домены работают и без приложений):",
+        "apps_hint_exc": "Выбранные приложения напрямую (домены имеют приоритет):",
         "apps_hint_all": "Включён режим «Весь трафик» (выберите фильтр на Главной):",
         "apps_placeholder": "Программа или процесс (например, Safari.app, Telegram)..."
         if IS_MAC
@@ -302,6 +313,7 @@ TRANSLATIONS = {
         "badge_vpn": "VPN",
         "badge_direct": "ПРЯМОЙ",
         "set_startup_hdr": "Запуск и поведение окна",
+        "lang_lbl": "Язык:",
         "chk_autostart": "Запускать при входе в macOS (свёрнутым в меню-бар)"
         if IS_MAC
         else "Запускать вместе с Windows (свёрнутым в трей)",

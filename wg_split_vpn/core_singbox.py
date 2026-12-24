@@ -145,12 +145,15 @@ def build_singbox_config(
 
     route_rules: list[dict] = [
         {"action": "sniff"},
+        {"protocol": ["dns"], "action": "hijack-dns"},
         {"port": [53], "action": "hijack-dns"},
         {"inbound": ["probe-in"], "outbound": "wg-out"},
     ]
 
     # Доменные правила идут ВЫШЕ правил по приложениям и block_quic,
     # отсортированы от длинных (точных) к коротким (общим зонам типа .ru).
+    # Вместо FakeIP (который конфликтует с WireGuard endpoint и кэшем DNS)
+    # используем reverse_mapping + реальный резолв через dns-vpn + подавление HTTPS/SVCB (ECH/HTTP3).
     domain_chunks = _group_domain_rules_for_singbox(domain_rules or [])
     dns_rules: list[dict] = []
 
@@ -165,11 +168,44 @@ def build_singbox_config(
                 }
             )
         else:
+            # Убираем HTTPS/SVCB-записи для VPN-доменов: отключает ECH и принудительный HTTP/3 из DNS,
+            # чтобы браузеры открывали стандартный TLS с читаемым SNI.
+            dns_rules.append(
+                {
+                    "domain_suffix": suffixes,
+                    "query_type": ["HTTPS", "SVCB"],
+                    "action": "predefined",
+                    "rcode": "NOERROR",
+                }
+            )
             if not has_ipv6:
-                route_rules.append(
+                dns_rules.append(
                     {
                         "domain_suffix": suffixes,
-                        "ip_cidr": ["::/0"],
+                        "query_type": ["AAAA"],
+                        "action": "predefined",
+                        "rcode": "NOERROR",
+                    }
+                )
+            dns_rules.append(
+                {
+                    "domain_suffix": suffixes,
+                    "action": "route",
+                    "server": "dns-vpn",
+                }
+            )
+
+            if not has_ipv6:
+                # В sing-box domain_suffix и ip_cidr в одном обычном правиле объединяются через ИЛИ (OR),
+                # поэтому для блокировки только IPv6 у VPN-доменов обязательно нужно logical AND.
+                route_rules.append(
+                    {
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": [
+                            {"domain_suffix": suffixes},
+                            {"ip_cidr": ["::/0"]},
+                        ],
                         "action": "reject",
                     }
                 )
@@ -183,13 +219,6 @@ def build_singbox_config(
                     }
                 )
             route_rules.append({"domain_suffix": suffixes, "outbound": "wg-out"})
-            dns_rules.append(
-                {
-                    "domain_suffix": suffixes,
-                    "action": "route",
-                    "server": "dns-vpn",
-                }
-            )
 
     mac_names, mac_regexes = (
         _split_mac_targets(target_processes) if IS_MAC else (target_processes, [])
@@ -235,6 +264,7 @@ def build_singbox_config(
         },
         "dns": {
             "strategy": "ipv4_only" if not has_ipv6 else "prefer_ipv4",
+            "reverse_mapping": True,
             "servers": [
                 _build_dns_server("dns-vpn", vpn_dns_ip, detour="wg-out"),
                 # dns-direct без detour: в sing-box 1.12+ прямой dialer используется по умолчанию.

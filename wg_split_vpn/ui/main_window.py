@@ -217,6 +217,69 @@ class WireGuardSplitApp(ctk.CTk):
 
         self._restart_after_id = self.after(delay_ms, _do_restart)
 
+    def _equalize_segmented_button(
+        self, seg: ctk.CTkSegmentedButton, uniform_group: str
+    ) -> None:
+        try:
+            values = getattr(seg, "_value_list", None) or []
+            buttons_dict = getattr(seg, "_buttons_dict", None) or {}
+            count = len(values) if values else len(buttons_dict)
+            for col in range(count):
+                seg.grid_columnconfigure(col, weight=1, uniform=uniform_group)
+            for btn in buttons_dict.values():
+                btn.configure(width=1)
+        except Exception:
+            pass
+
+    def _flush_system_dns(self) -> None:
+        try:
+            if cfg.IS_WIN:
+                subprocess.run(
+                    ["ipconfig", "/flushdns"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            elif cfg.IS_MAC:
+                subprocess.run(
+                    ["dscacheutil", "-flushcache"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+        except Exception:
+            pass
+
+    def _schedule_live_reload(self, delay_ms: int = 500) -> None:
+        if self._is_closing or not self._is_vpn_active():
+            return
+        if self._restart_after_id:
+            try:
+                self.after_cancel(self._restart_after_id)
+            except Exception:
+                pass
+            self._restart_after_id = None
+
+        def _do_reload():
+            self._restart_after_id = None
+            if self._is_closing or not self._is_vpn_active():
+                return
+            has_vpn_domains = any(e["action"] == "vpn" for e in self.domain_rules)
+            if (
+                self.routing_mode == "include"
+                and not self.selected_apps
+                and not has_vpn_domains
+            ):
+                self._log("[GUI] No apps or VPN domains left — stopping VPN.")
+                self.stop_vpn()
+                return
+            self._log("[GUI] Rules updated — reloading sing-box...")
+            self.stop_vpn()
+            self._schedule_vpn_restart(150)
+
+        self._restart_after_id = self.after(delay_ms, _do_reload)
+
     def _terminate_popen_safely(self, proc: Optional[subprocess.Popen], timeout: float = 3.0) -> None:
         if proc is None:
             return
@@ -978,7 +1041,7 @@ class WireGuardSplitApp(ctk.CTk):
                     self.lang = saved_lang
                 self.profile_name = data.get("profile_name", "")
                 apps = data.get("selected_apps")
-                if isinstance(apps, list) and apps:
+                if isinstance(apps, list):
                     self.selected_apps = apps
                 if "routing_mode" in data and data["routing_mode"] in (
                     "include",
@@ -1050,7 +1113,11 @@ class WireGuardSplitApp(ctk.CTk):
             )
             self.admin_banner.pack(fill="x", padx=16, pady=(10, 0))
             self.admin_lbl = ctk.CTkLabel(
-                self.admin_banner, text="", height=20, text_color="#fecaca"
+                self.admin_banner,
+                text="",
+                height=20,
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
+                text_color="#fecaca",
             )
             self.admin_lbl.pack(side="left", padx=12, pady=6)
             self.admin_btn = ctk.CTkButton(
@@ -1059,8 +1126,10 @@ class WireGuardSplitApp(ctk.CTk):
                 width=110,
                 height=26,
                 corner_radius=13,
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
                 fg_color="#dc2626",
                 hover_color="#b91c1c",
+                text_color="#ffffff",
                 command=elevate_silently_or_prompt,
             )
             self.admin_btn.pack(side="right", padx=12, pady=5)
@@ -1068,41 +1137,20 @@ class WireGuardSplitApp(ctk.CTk):
         topbar = tk.Frame(self, bg=cfg.BG_ROOT)
         topbar.pack(fill="x", padx=16, pady=(12, 8))
 
-        self.lang_btn = ctk.CTkButton(
-            topbar,
-            text="EN / RU",
-            width=66,
-            height=30,
-            corner_radius=15,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=cfg.BTN_BG,
-            hover_color=cfg.BTN_HOVER,
-            border_width=1,
-            border_color=cfg.BTN_BORDER,
-            text_color="#93c5fd",
-            command=self._toggle_language,
-        )
-        self.lang_btn.pack(side="right", padx=(6, 0))
-
         nav_box = tk.Frame(topbar, bg=cfg.BG_ROOT)
-        nav_box.pack(side="left", fill="x", expand=True)
+        nav_box.pack(fill="x", expand=True)
+        for col in range(5):
+            nav_box.grid_columnconfigure(col, weight=1, uniform="top_nav")
 
-        nav_widths = {
-            "home": 96,
-            "apps": 124,
-            "domains": 96,
-            "settings": 112,
-            "log": 88,
-        }
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
         for idx, tab_id in enumerate(("home", "apps", "domains", "settings", "log")):
             btn = ctk.CTkButton(
                 nav_box,
                 text="",
+                width=1,
                 height=30,
-                width=nav_widths[tab_id],
                 corner_radius=15,
-                font=ctk.CTkFont(size=12, weight="bold"),
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
                 fg_color=cfg.BTN_BG,
                 hover_color=cfg.BTN_HOVER,
                 border_width=1,
@@ -1110,11 +1158,11 @@ class WireGuardSplitApp(ctk.CTk):
                 text_color="#94a3b8",
                 command=lambda t=tab_id: self._switch_tab(t),
             )
-            btn.pack(
-                side="left",
-                padx=(0 if idx == 0 else 2, 0 if idx == 4 else 2),
-                fill="x",
-                expand=True,
+            btn.grid(
+                row=0,
+                column=idx,
+                padx=(0 if idx == 0 else 3, 0 if idx == 4 else 3),
+                sticky="ew",
             )
             self.nav_buttons[tab_id] = btn
 
@@ -1195,6 +1243,14 @@ class WireGuardSplitApp(ctk.CTk):
         self._save_state()
         self._apply_language()
 
+    def _on_language_selected(self, selected_label: str):
+        self._close_profile_drawer()
+        new_lang = "ru" if selected_label == "Русский" else "en"
+        if new_lang != self.lang:
+            self.lang = new_lang
+            self._save_state()
+            self._apply_language()
+
     def _apply_language(self):
         if hasattr(self, "admin_lbl"):
             self.admin_lbl.configure(text=self._tr("admin_warn"))
@@ -1210,15 +1266,33 @@ class WireGuardSplitApp(ctk.CTk):
         if self._is_starting:
             self.status_badge.configure(text=self._tr("status_starting"), text_color="#fbbf24")
             self.status_pill.configure(fg_color="#451a03", border_color="#d97706")
-            self.toggle_btn.configure(text=self._tr("btn_connecting"), state="disabled")
+            self.toggle_btn.configure(
+                text=self._tr("btn_connecting"),
+                state="disabled",
+                fg_color=cfg.CONNECT_FG_BUSY,
+                hover_color=cfg.CONNECT_FG_BUSY,
+                text_color=cfg.CONNECT_TEXT,
+                text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
+                border_color=cfg.CONNECT_BORDER,
+            )
         elif self._is_vpn_active():
             self.status_badge.configure(text=self._tr("status_on"), text_color="#34d399")
             self.status_pill.configure(fg_color="#064e3b", border_color="#059669")
-            self.toggle_btn.configure(text=self._tr("btn_disconnect"), state="normal")
+            self.toggle_btn.configure(
+                text=self._tr("btn_disconnect"),
+                state="normal",
+                text_color=cfg.CONNECT_TEXT,
+                text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
+            )
         else:
             self.status_badge.configure(text=self._tr("status_off"), text_color="#94a3b8")
             self.status_pill.configure(fg_color="#1e2433", border_color="#2a344a")
-            self.toggle_btn.configure(text=self._tr("btn_connect"), state="normal")
+            self.toggle_btn.configure(
+                text=self._tr("btn_connect"),
+                state="normal",
+                text_color=cfg.CONNECT_TEXT,
+                text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
+            )
 
         if not self.available_profiles:
             self.profile_selector.configure(values=[self._tr("no_profiles")], state="disabled")
@@ -1233,6 +1307,7 @@ class WireGuardSplitApp(ctk.CTk):
             self._tr("mode_all"),
         ]
         self.mode_selector.configure(values=mode_vals)
+        self._equalize_segmented_button(self.mode_selector, "home_mode")
         mode_map = {
             "include": self._tr("mode_include"),
             "exclude": self._tr("mode_exclude"),
@@ -1255,6 +1330,7 @@ class WireGuardSplitApp(ctk.CTk):
         self.apps_direction_selector.configure(
             values=[self._tr("mode_include"), self._tr("mode_exclude")]
         )
+        self._equalize_segmented_button(self.apps_direction_selector, "apps_dir")
         if self.routing_mode == "exclude":
             self.apps_direction_selector.set(self._tr("mode_exclude"))
         else:
@@ -1268,6 +1344,7 @@ class WireGuardSplitApp(ctk.CTk):
         self.domain_target_selector.configure(
             values=[self._tr("dom_target_vpn"), self._tr("dom_target_direct")]
         )
+        self._equalize_segmented_button(self.domain_target_selector, "dom_target")
         self.domain_target_selector.set(
             self._tr("dom_target_vpn")
             if self.domain_add_target == "vpn"
@@ -1282,6 +1359,11 @@ class WireGuardSplitApp(ctk.CTk):
         self._sync_inspector_apps()
 
         self.set_startup_hdr.configure(text=self._tr("set_startup_hdr"))
+        if hasattr(self, "lang_lbl"):
+            self.lang_lbl.configure(text=self._tr("lang_lbl"))
+        if hasattr(self, "lang_selector"):
+            self.lang_selector.set("Русский" if self.lang == "ru" else "English")
+            self._equalize_segmented_button(self.lang_selector, "lang_sel")
         self.chk_autostart.configure(text=self._tr("chk_autostart"))
         self.chk_autoconnect.configure(text=self._tr("chk_autoconnect"))
         self.close_lbl.configure(text=self._tr("close_lbl"))
@@ -1289,6 +1371,7 @@ class WireGuardSplitApp(ctk.CTk):
         self.close_selector.configure(
             values=[self._tr("close_tray"), self._tr("close_exit")]
         )
+        self._equalize_segmented_button(self.close_selector, "close_mode")
         self.close_selector.set(
             self._tr("close_tray")
             if self.close_action == "tray"
@@ -1445,12 +1528,14 @@ class WireGuardSplitApp(ctk.CTk):
             self.routing_mode = "include"
         self._save_state()
         self._refresh_apps_list()
+        self._schedule_live_reload()
 
     def _on_apps_tab_direction_change(self, selected_label: str):
         self.routing_mode = "exclude" if selected_label == self._tr("mode_exclude") else "include"
         self.mode_selector.set(selected_label)
         self._save_state()
         self._refresh_apps_list()
+        self._schedule_live_reload()
 
     def _sync_apps_direction_ui(self):
         if not hasattr(self, "apps_direction_selector"):
@@ -1510,6 +1595,7 @@ class WireGuardSplitApp(ctk.CTk):
             self._save_state()
             self._refresh_domains_list()
             self._update_apps_summary()
+            self._schedule_live_reload()
 
     def _add_manual_domain(self):
         raw = self.domain_entry.get().strip()
@@ -1526,6 +1612,7 @@ class WireGuardSplitApp(ctk.CTk):
                 self._save_state()
                 self._refresh_domains_list()
                 self._update_apps_summary()
+                self._schedule_live_reload()
                 return
 
     def _remove_domain(self, domain: str):
@@ -1535,6 +1622,7 @@ class WireGuardSplitApp(ctk.CTk):
             self._save_state()
             self._refresh_domains_list()
             self._update_apps_summary()
+            self._schedule_live_reload()
 
     def _clear_all_domains(self):
         if not self.domain_rules:
@@ -1547,6 +1635,7 @@ class WireGuardSplitApp(ctk.CTk):
         self._save_state()
         self._refresh_domains_list()
         self._update_apps_summary()
+        self._schedule_live_reload()
 
     def _refresh_domains_list(self):
         if not hasattr(self, "domain_filter_selector"):
@@ -1558,6 +1647,7 @@ class WireGuardSplitApp(ctk.CTk):
         lbl_vpn = self._tr("dom_filter_vpn", n=vpn_count)
         lbl_dir = self._tr("dom_filter_direct", n=dir_count)
         self.domain_filter_selector.configure(values=[lbl_all, lbl_vpn, lbl_dir])
+        self._equalize_segmented_button(self.domain_filter_selector, "dom_filter")
         if self.domain_filter == "vpn":
             self.domain_filter_selector.set(lbl_vpn)
         elif self.domain_filter == "direct":
@@ -1568,14 +1658,14 @@ class WireGuardSplitApp(ctk.CTk):
         for w in self.domains_scroll.winfo_children():
             w.destroy()
         if not self.domain_rules:
-            ctk.CTkLabel(self.domains_scroll, text=self._tr("dom_empty"), text_color="#64748b").pack(pady=18)
+            ctk.CTkLabel(self.domains_scroll, text=self._tr("dom_empty"), font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12), text_color="#64748b").pack(pady=18)
             self._update_route_inspector()
             return
         shown = [
             e for e in self.domain_rules if self.domain_filter == "all" or e["action"] == self.domain_filter
         ]
         if not shown:
-            ctk.CTkLabel(self.domains_scroll, text=self._tr("dom_empty_filter"), text_color="#64748b").pack(pady=18)
+            ctk.CTkLabel(self.domains_scroll, text=self._tr("dom_empty_filter"), font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12), text_color="#64748b").pack(pady=18)
             self._update_route_inspector()
             return
         for entry in shown:
@@ -1587,12 +1677,14 @@ class WireGuardSplitApp(ctk.CTk):
             row.pack(fill="x", pady=3, padx=4)
             ctk.CTkLabel(row, text=f"  {dom}", font=ctk.CTkFont(family="Consolas", size=12), text_color="#e2e8f0").pack(side="left", pady=4)
             ctk.CTkButton(
-                row, text="✕", width=26, height=24, corner_radius=12, fg_color="transparent",
-                hover_color="#7f1d1d", text_color="#94a3b8", command=lambda d=dom: self._remove_domain(d)
+                row, text="✕", width=26, height=24, corner_radius=12,
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=11, weight="bold"),
+                fg_color="transparent", hover_color="#7f1d1d", text_color="#94a3b8",
+                command=lambda d=dom: self._remove_domain(d),
             ).pack(side="right", padx=(4, 6), pady=3)
             ctk.CTkButton(
                 row, text=self._tr("badge_direct") if is_direct else self._tr("badge_vpn"),
-                font=ctk.CTkFont(size=10, weight="bold"),
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=10, weight="bold"),
                 fg_color="#451a03" if is_direct else "#064e3b",
                 hover_color="#78350f" if is_direct else "#047857",
                 text_color="#fbbf24" if is_direct else "#34d399",
@@ -1747,8 +1839,16 @@ class WireGuardSplitApp(ctk.CTk):
             txt = self._tr("sum_exc_empty", dom=dom_suffix) if count == 0 else self._tr("sum_exc", count=count, list=preview + extra, dom=dom_suffix)
             self.apps_summary_label.configure(text=txt, text_color="#94a3b8" if count == 0 else "#fbbf24")
         else:
-            txt = self._tr("sum_inc_empty", dom=dom_suffix) if count == 0 else self._tr("sum_inc", count=count, list=preview + extra, dom=dom_suffix)
-            self.apps_summary_label.configure(text=txt, text_color="#34d399" if (count == 0 and vpn_dom) else ("#f59e0b" if count == 0 else "#cbd5e1"))
+            if count == 0 and vpn_dom:
+                txt = self._tr("sum_inc_dom_only", dom=dom_suffix)
+                color = "#34d399"
+            elif count == 0:
+                txt = self._tr("sum_inc_empty", dom=dom_suffix)
+                color = "#f59e0b"
+            else:
+                txt = self._tr("sum_inc", count=count, list=preview + extra, dom=dom_suffix)
+                color = "#cbd5e1"
+            self.apps_summary_label.configure(text=txt, text_color=color)
 
     def _log(self, msg: str):
         if self._is_closing:
@@ -1846,6 +1946,7 @@ class WireGuardSplitApp(ctk.CTk):
             self.selected_apps.append(clean)
             self._save_state()
             self._refresh_apps_list()
+            self._schedule_live_reload()
 
     def _add_manual_app(self):
         val = self.manual_entry.get().strip()
@@ -1870,12 +1971,14 @@ class WireGuardSplitApp(ctk.CTk):
         self.selected_apps = chosen
         self._save_state()
         self._refresh_apps_list()
+        self._schedule_live_reload()
 
     def _remove_app(self, proc_name: str):
         if proc_name in self.selected_apps:
             self.selected_apps.remove(proc_name)
             self._save_state()
             self._refresh_apps_list()
+            self._schedule_live_reload()
 
     def _refresh_apps_list(self):
         if not hasattr(self, "apps_scroll"):
@@ -1886,21 +1989,21 @@ class WireGuardSplitApp(ctk.CTk):
         for w in self.apps_scroll.winfo_children():
             w.destroy()
         if not self.selected_apps:
-            ctk.CTkLabel(self.apps_scroll, text=self._tr("apps_empty"), text_color="#64748b").pack(pady=18)
+            ctk.CTkLabel(self.apps_scroll, text=self._tr("apps_empty"), font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12), text_color="#64748b").pack(pady=18)
             return
         is_exclude = self.routing_mode == "exclude"
         for app_name in self.selected_apps:
             row = ctk.CTkFrame(self.apps_scroll, fg_color="#1d2434", corner_radius=10, border_width=1, border_color="#283248")
             row.pack(fill="x", pady=3, padx=4)
             ctk.CTkLabel(row, text=f"  {self._display_app_label(app_name)}", font=ctk.CTkFont(family="Consolas", size=12), text_color="#e2e8f0").pack(side="left", pady=4)
-            ctk.CTkButton(row, text="✕", width=26, height=24, corner_radius=12, fg_color="transparent", hover_color="#7f1d1d", text_color="#94a3b8", command=lambda name=app_name: self._remove_app(name)).pack(side="right", padx=(4, 6), pady=3)
+            ctk.CTkButton(row, text="✕", width=26, height=24, corner_radius=12, font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=11, weight="bold"), fg_color="transparent", hover_color="#7f1d1d", text_color="#94a3b8", command=lambda name=app_name: self._remove_app(name)).pack(side="right", padx=(4, 6), pady=3)
             ctk.CTkLabel(
                 row, text=self._tr("badge_direct") if is_exclude else self._tr("badge_vpn"),
-                font=ctk.CTkFont(size=10, weight="bold"),
+                font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=10, weight="bold"),
                 fg_color="#451a03" if is_exclude else "#064e3b",
                 text_color="#fbbf24" if is_exclude else "#34d399",
-                corner_radius=8, width=56, height=20,
-            ).pack(side="right", padx=4, pady=4)
+                corner_radius=8, width=64, height=22,
+            ).pack(side="right", padx=4, pady=3)
 
     def _check_both_ips(self):
         self.ip_check_btn.configure(state="disabled")
@@ -1991,6 +2094,8 @@ class WireGuardSplitApp(ctk.CTk):
             state="normal",
             fg_color="#dc2626",
             hover_color="#b91c1c",
+            text_color=cfg.CONNECT_TEXT,
+            text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
             border_color="#ef4444",
         )
         self.status_badge.configure(text=self._tr("status_on"), text_color="#34d399")
@@ -2098,7 +2203,15 @@ class WireGuardSplitApp(ctk.CTk):
         self._log(start_msg)
         self._append_core_log_text(session_id, start_msg)
 
-        self.toggle_btn.configure(text=self._tr("btn_connecting"), state="disabled")
+        self.toggle_btn.configure(
+            text=self._tr("btn_connecting"),
+            state="disabled",
+            fg_color=cfg.CONNECT_FG_BUSY,
+            hover_color=cfg.CONNECT_FG_BUSY,
+            text_color=cfg.CONNECT_TEXT,
+            text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
+            border_color=cfg.CONNECT_BORDER,
+        )
         self.status_badge.configure(text=self._tr("status_starting"), text_color="#fbbf24")
         self.status_pill.configure(fg_color="#451a03", border_color="#d97706")
         self.update_idletasks()
@@ -2201,6 +2314,7 @@ class WireGuardSplitApp(ctk.CTk):
                 time.sleep(0.1)
             if self._is_session_cancelled(session_id):
                 return
+            self._flush_system_dns()
             self._post_ui(lambda: self._mark_ui_connected(session_id))
             return
 
@@ -2267,6 +2381,7 @@ class WireGuardSplitApp(ctk.CTk):
 
         if self._is_session_cancelled(session_id):
             return
+        self._flush_system_dns()
         self._post_ui(lambda: self._mark_ui_connected(session_id))
 
     def _read_mac_log_chunk(self, pos: int, recent: collections.deque[str]) -> int:
@@ -2353,9 +2468,11 @@ class WireGuardSplitApp(ctk.CTk):
             self.toggle_btn.configure(
                 text=self._tr("btn_connect"),
                 state="normal",
-                fg_color="#16a34a",
-                hover_color="#15803d",
-                border_color="#22c55e",
+                fg_color=cfg.CONNECT_FG,
+                hover_color=cfg.CONNECT_HOVER,
+                text_color=cfg.CONNECT_TEXT,
+                text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
+                border_color=cfg.CONNECT_BORDER,
             )
             self.status_badge.configure(text=self._tr("status_off"), text_color="#94a3b8")
             self.status_pill.configure(fg_color="#1e2433", border_color="#2a344a")
@@ -2391,6 +2508,7 @@ class WireGuardSplitApp(ctk.CTk):
             with self._core_lock:
                 if self.mac_sb_pid == mac_pid:
                     self.mac_sb_pid = None
+            self._flush_system_dns()
             self._reset_ui_stopped()
             return
         if proc is not None and proc.poll() is None:
@@ -2400,6 +2518,7 @@ class WireGuardSplitApp(ctk.CTk):
             terminate_managed_singbox(timeout=2.0)
         except Exception:
             pass
+        self._flush_system_dns()
         self._reset_ui_stopped()
 
     def _on_close(self):

@@ -11,8 +11,8 @@ def build_log_tab(app, parent: tk.Frame) -> None:
     app.log_hdr_lbl = ctk.CTkLabel(
         log_top,
         text="",
-        height=20,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        height=28,
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         text_color="#94a3b8",
     )
     app.log_hdr_lbl.pack(side="left")
@@ -21,13 +21,14 @@ def build_log_tab(app, parent: tk.Frame) -> None:
         log_top,
         text="",
         height=28,
-        width=128,
+        width=132,
         corner_radius=14,
-        font=ctk.CTkFont(size=11, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color=cfg.BTN_HOVER,
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
         command=app._copy_log,
     )
     app.copy_log_btn.pack(side="right", padx=(6, 0))
@@ -36,13 +37,14 @@ def build_log_tab(app, parent: tk.Frame) -> None:
         log_top,
         text="",
         height=28,
-        width=90,
+        width=100,
         corner_radius=14,
-        font=ctk.CTkFont(size=11),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
-        hover_color=cfg.BTN_HOVER,
+        hover_color="#7f1d1d",
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
         command=app._clear_log,
     )
     app.clear_log_btn.pack(side="right")

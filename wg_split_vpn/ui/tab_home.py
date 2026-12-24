@@ -30,7 +30,7 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         app.status_pill,
         text="",
         height=18,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         text_color="#94a3b8",
     )
     app.status_badge.pack(padx=10, pady=4)
@@ -52,7 +52,7 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         values=[app._tr("no_profiles")],
         height=34,
         corner_radius=12,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         button_color=cfg.BTN_BORDER,
         button_hover_color="#3b4d70",
@@ -71,12 +71,13 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         width=34,
         height=34,
         corner_radius=17,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color="#7f1d1d",
         border_width=1,
         border_color=cfg.BTN_BORDER,
-        text_color="#94a3b8",
+        text_color="#cbd5e1",
+        text_color_disabled="#475569",
         command=app._delete_current_profile,
     )
     app.del_prof_btn.pack(side="right", padx=(6, 0))
@@ -87,11 +88,12 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         width=92,
         height=34,
         corner_radius=17,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color=cfg.BTN_HOVER,
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
         command=app._choose_conf,
     )
     app.import_btn.pack(side="right")
@@ -114,11 +116,13 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         width=118,
         height=30,
         corner_radius=15,
-        font=ctk.CTkFont(size=12, weight="bold"),
-        fg_color="#1d4ed8",
-        hover_color="#1e40af",
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
+        fg_color=cfg.ACCENT_BG,
+        hover_color=cfg.ACCENT_HOVER,
         border_width=1,
-        border_color="#3b82f6",
+        border_color=cfg.ACCENT_BORDER,
+        text_color="#ffffff",
+        text_color_disabled="#cbd5e1",
         command=app._check_both_ips,
     )
     app.ip_check_btn.pack(side="left")
@@ -127,7 +131,7 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         ip_row,
         text="",
         height=20,
-        font=ctk.CTkFont(size=12),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
         text_color="#94a3b8",
         anchor="w",
     )
@@ -146,7 +150,7 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         mode_card,
         text="",
         height=18,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         text_color="#94a3b8",
     )
     app.routing_title_lbl.pack(anchor="w", padx=16, pady=(10, 6))
@@ -160,15 +164,19 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         ],
         height=34,
         corner_radius=12,
+        dynamic_resizing=False,
         fg_color="#0f131d",
         unselected_color=cfg.BTN_BG,
         unselected_hover_color=cfg.BTN_HOVER,
         selected_color=cfg.ACCENT_BG,
         selected_hover_color=cfg.ACCENT_HOVER,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        text_color="#e2e8f0",
+        text_color_disabled="#64748b",
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         command=app._on_home_mode_change,
     )
     app.mode_selector.pack(fill="x", padx=16, pady=(0, 8))
+    app._equalize_segmented_button(app.mode_selector, "home_mode")
 
     summary_row = tk.Frame(mode_card, bg=cfg.BG_CARD)
     summary_row.pack(fill="x", padx=16, pady=(0, 10))
@@ -177,7 +185,7 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         summary_row,
         text="",
         height=20,
-        font=ctk.CTkFont(size=12),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12),
         text_color="#cbd5e1",
         anchor="w",
     )
@@ -189,11 +197,13 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         width=116,
         height=30,
         corner_radius=15,
-        font=ctk.CTkFont(size=12, weight="bold"),
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=12, weight="bold"),
         fg_color=cfg.BTN_BG,
         hover_color=cfg.BTN_HOVER,
         border_width=1,
         border_color=cfg.BTN_BORDER,
+        text_color="#e2e8f0",
+        text_color_disabled="#64748b",
         command=lambda: app._switch_tab("apps"),
     )
     app.edit_apps_btn.pack(side="right")
@@ -203,12 +213,13 @@ def build_home_tab(app, parent: tk.Frame) -> None:
         text="",
         height=46,
         corner_radius=14,
-        font=ctk.CTkFont(size=15, weight="bold"),
-        fg_color="#16a34a",
-        hover_color="#15803d",
+        font=ctk.CTkFont(family=cfg.UI_FONT_FAMILY, size=15, weight="bold"),
+        fg_color=cfg.CONNECT_FG,
+        hover_color=cfg.CONNECT_HOVER,
+        text_color=cfg.CONNECT_TEXT,
+        text_color_disabled=cfg.CONNECT_TEXT_DISABLED,
         border_width=1,
-        border_color="#22c55e",
+        border_color=cfg.CONNECT_BORDER,
         command=app.toggle_vpn,
     )
     app.toggle_btn.pack(side="top", fill="both", expand=True, pady=(0, 8))
-
