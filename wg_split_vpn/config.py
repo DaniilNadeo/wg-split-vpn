@@ -142,7 +142,7 @@ BUILTIN_RULESETS = [
         "default_action": "vpn",
         "sources": [
             {"tag": "geosite-telegram", "url": f"{GEOSITE_BASE}/geosite-telegram.srs", "format": "binary", "kind": "domain"},
-            {"tag": "geoip-telegram", "url": f"{GEOIP_BASE}/geoip-telegram.srs", "format": "binary", "kind": "ip"},
+            {"tag": "geoip-telegram", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs", "format": "binary", "kind": "ip"},
         ],
     },
     {
