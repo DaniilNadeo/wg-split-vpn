@@ -119,6 +119,7 @@ def build_singbox_config(
     routing_mode: str = "include",
     block_quic: bool = True,
     domain_rules: Optional[list[dict]] = None,
+    active_rulesets: Optional[list[dict]] = None,
 ) -> dict:
     has_ipv6 = any(":" in addr for addr in wg["addresses"])
     tun_addresses = (
@@ -220,6 +221,92 @@ def build_singbox_config(
                 )
             route_rules.append({"domain_suffix": suffixes, "outbound": "wg-out"})
 
+    # Подключаемые списки правил (rule-set) идут сразу после ручных доменов,
+    # но выше правил по приложениям.
+    route_rule_sets: list[dict] = []
+    if active_rulesets:
+        rs_direct_all: list[str] = []
+        rs_direct_dom: list[str] = []
+        rs_vpn_all: list[str] = []
+        rs_vpn_dom: list[str] = []
+        for rs in active_rulesets:
+            tag = rs["tag"]
+            route_rule_sets.append(
+                {
+                    "tag": tag,
+                    "type": "local",
+                    "format": rs.get("format", "binary"),
+                    "path": rs["path"],
+                }
+            )
+            if rs.get("action") == "direct":
+                rs_direct_all.append(tag)
+                if rs.get("kind", "domain") != "ip":
+                    rs_direct_dom.append(tag)
+            else:
+                rs_vpn_all.append(tag)
+                if rs.get("kind", "domain") != "ip":
+                    rs_vpn_dom.append(tag)
+
+        if rs_direct_all:
+            route_rules.append({"rule_set": rs_direct_all, "outbound": "direct"})
+        if rs_direct_dom:
+            dns_rules.append(
+                {
+                    "rule_set": rs_direct_dom,
+                    "action": "route",
+                    "server": "dns-direct",
+                }
+            )
+        if rs_vpn_dom:
+            dns_rules.append(
+                {
+                    "rule_set": rs_vpn_dom,
+                    "query_type": ["HTTPS", "SVCB"],
+                    "action": "predefined",
+                    "rcode": "NOERROR",
+                }
+            )
+            if not has_ipv6:
+                dns_rules.append(
+                    {
+                        "rule_set": rs_vpn_dom,
+                        "query_type": ["AAAA"],
+                        "action": "predefined",
+                        "rcode": "NOERROR",
+                    }
+                )
+            dns_rules.append(
+                {
+                    "rule_set": rs_vpn_dom,
+                    "action": "route",
+                    "server": "dns-vpn",
+                }
+            )
+        if rs_vpn_all:
+            if not has_ipv6:
+                route_rules.append(
+                    {
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": [
+                            {"rule_set": rs_vpn_all},
+                            {"ip_cidr": ["::/0"]},
+                        ],
+                        "action": "reject",
+                    }
+                )
+            if block_quic:
+                route_rules.append(
+                    {
+                        "rule_set": rs_vpn_all,
+                        "network": ["udp"],
+                        "port": [443],
+                        "action": "reject",
+                    }
+                )
+            route_rules.append({"rule_set": rs_vpn_all, "outbound": "wg-out"})
+
     mac_names, mac_regexes = (
         _split_mac_targets(target_processes) if IS_MAC else (target_processes, [])
     )
@@ -315,6 +402,7 @@ def build_singbox_config(
             "auto_detect_interface": True,
             "default_domain_resolver": "dns-direct",
             "find_process": True,
+            **({"rule_set": route_rule_sets} if route_rule_sets else {}),
             "rules": route_rules,
             "final": route_final,
         },

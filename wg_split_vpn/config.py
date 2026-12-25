@@ -23,6 +23,9 @@ APPDATA_ROOT.mkdir(parents=True, exist_ok=True)
 PROFILES_DIR = APPDATA_ROOT / "profiles"
 PROFILES_DIR.mkdir(parents=True, exist_ok=True)
 
+RULESETS_DIR = APPDATA_ROOT / "rulesets"
+RULESETS_DIR.mkdir(parents=True, exist_ok=True)
+
 STATE_FILE = APPDATA_ROOT / "state.json"
 LEGACY_CONF_FILE = APPDATA_ROOT / "profile.conf"
 GENERATED_CONFIG = APPDATA_ROOT / "singbox_runtime.json"
@@ -109,6 +112,79 @@ DOMAIN_QUICK_ROW2 = [
     ("Local (.local)", [".local"]),
 ]
 
+
+GEOSITE_BASE = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set"
+GEOIP_BASE = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set"
+
+BUILTIN_RULESETS = [
+    {
+        "id": "youtube",
+        "name_en": "YouTube",
+        "name_ru": "YouTube",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-youtube", "url": f"{GEOSITE_BASE}/geosite-youtube.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+    {
+        "id": "discord",
+        "name_en": "Discord",
+        "name_ru": "Discord",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-discord", "url": f"{GEOSITE_BASE}/geosite-discord.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+    {
+        "id": "telegram",
+        "name_en": "Telegram (domains + IP)",
+        "name_ru": "Telegram (домены + IP)",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-telegram", "url": f"{GEOSITE_BASE}/geosite-telegram.srs", "format": "binary", "kind": "domain"},
+            {"tag": "geoip-telegram", "url": f"{GEOIP_BASE}/geoip-telegram.srs", "format": "binary", "kind": "ip"},
+        ],
+    },
+    {
+        "id": "meta",
+        "name_en": "Meta / Instagram",
+        "name_ru": "Meta / Instagram",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-meta", "url": f"{GEOSITE_BASE}/geosite-meta.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+    {
+        "id": "twitter",
+        "name_en": "X (Twitter)",
+        "name_ru": "X (Twitter)",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-twitter", "url": f"{GEOSITE_BASE}/geosite-twitter.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+    {
+        "id": "ai",
+        "name_en": "AI (OpenAI, Claude, Gemini)",
+        "name_ru": "AI (OpenAI, Claude, Gemini)",
+        "default_action": "vpn",
+        "sources": [
+            {"tag": "geosite-openai", "url": f"{GEOSITE_BASE}/geosite-openai.srs", "format": "binary", "kind": "domain"},
+            {"tag": "geosite-anthropic", "url": f"{GEOSITE_BASE}/geosite-anthropic.srs", "format": "binary", "kind": "domain"},
+            {"tag": "geosite-google-gemini", "url": f"{GEOSITE_BASE}/geosite-google-gemini.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+    {
+        "id": "ru",
+        "name_en": "RU sites",
+        "name_ru": "RU-сайты",
+        "default_action": "direct",
+        "sources": [
+            {"tag": "geosite-category-ru", "url": f"{GEOSITE_BASE}/geosite-category-ru.srs", "format": "binary", "kind": "domain"},
+        ],
+    },
+]
+
 TRANSLATIONS = {
     "en": {
         "nav_home": "Home",
@@ -166,6 +242,18 @@ TRANSLATIONS = {
         "dom_filter_vpn": "VPN ({n})",
         "dom_filter_direct": "Direct ({n})",
         "dom_clear_btn": "Clear all",
+        "dom_lists_btn": "Lists",
+        "dom_lists_btn_n": "Lists ({n})",
+        "rs_modal_title": "Rule-sets (Lists)",
+        "rs_modal_hdr": "Built-in & custom sing-box lists (.srs / .json):",
+        "rs_custom_ph": "Custom .srs or .json URL...",
+        "rs_update_btn": "Update cache",
+        "rs_updating": "Downloading...",
+        "rs_status_ok": "Cached",
+        "rs_status_none": "Not cached",
+        "rs_updated_ok": "Updated: {ok}/{total}",
+        "rs_updated_err": "Errors: {err}",
+        "rs_bad_url": "Enter a valid http(s):// URL to .srs or .json",
         "dom_clear_t": "Clear domain rules",
         "dom_clear_q": "Remove all {count} domain rules?",
         "dom_empty": "No domain rules yet — add a domain or pick a zone above.",
@@ -288,6 +376,18 @@ TRANSLATIONS = {
         "dom_filter_vpn": "VPN ({n})",
         "dom_filter_direct": "Напрямую ({n})",
         "dom_clear_btn": "Очистить",
+        "dom_lists_btn": "Списки",
+        "dom_lists_btn_n": "Списки ({n})",
+        "rs_modal_title": "Списки правил (Rule-sets)",
+        "rs_modal_hdr": "Готовые и свои списки sing-box (.srs / .json):",
+        "rs_custom_ph": "Ссылка на свой .srs или .json...",
+        "rs_update_btn": "Обновить кэш",
+        "rs_updating": "Загрузка...",
+        "rs_status_ok": "В кэше",
+        "rs_status_none": "Не скачан",
+        "rs_updated_ok": "Обновлено: {ok}/{total}",
+        "rs_updated_err": "Ошибок: {err}",
+        "rs_bad_url": "Укажите корректную http(s):// ссылку на .srs или .json",
         "dom_clear_t": "Очистка правил доменов",
         "dom_clear_q": "Удалить все правила доменов ({count})?",
         "dom_empty": "Список пуст — добавьте домен или выберите зону выше.",
