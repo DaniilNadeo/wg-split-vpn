@@ -1,4 +1,4 @@
-﻿name: Build Windows Release
+name: Build Windows Release
 
 on:
   push:
@@ -28,18 +28,23 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller
 
-      - name: Download sing-box (windows-amd64)
+      - name: Build slim sing-box (windows-amd64, with_gvisor,with_wireguard)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ProgressPreference = "SilentlyContinue"
+          $ErrorActionPreference = "Stop"
           $headers = @{
             Authorization = "Bearer $env:GH_TOKEN"
             "User-Agent"  = "wg-split-vpn-build"
@@ -48,28 +53,23 @@ jobs:
             -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/latest" `
             -Headers $headers
 
-          $asset = $release.assets |
-            Where-Object { $_.name -like "*windows-amd64.zip" -and $_.name -notlike "*legacy*" } |
-            Select-Object -First 1
+          $tag = $release.tag_name
+          $ver = $tag -replace "^v", ""
+          Write-Host "Building slim sing-box $tag (with_gvisor,with_wireguard)..."
 
-          if (-not $asset) {
-            throw "No windows-amd64 sing-box asset found in release $($release.tag_name)"
-          }
-
-          Write-Host "Downloading $($asset.name) from sing-box $($release.tag_name)"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile sing-box.zip
-          Expand-Archive -Path sing-box.zip -DestinationPath singbox_tmp -Force
-
-          $singbox = Get-ChildItem -Path singbox_tmp -Recurse -Filter "sing-box.exe" |
-            Select-Object -First 1
-          if (-not $singbox) {
-            throw "sing-box.exe was not found in the downloaded archive"
-          }
-
+          git clone --depth 1 --branch $tag https://github.com/SagerNet/sing-box.git singbox_src
           New-Item -ItemType Directory -Path "singbox_bin" -Force | Out-Null
-          Copy-Item -Path (Join-Path $singbox.Directory.FullName "*") `
-            -Destination "singbox_bin" -Recurse -Force
 
+          Push-Location singbox_src
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          $env:CGO_ENABLED = "0"
+          go build -v -trimpath -tags "with_gvisor,with_wireguard" `
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=$ver -s -w -buildid=" `
+            -o "..\singbox_bin\sing-box.exe" ./cmd/sing-box
+          Pop-Location
+
+          Remove-Item -Path "singbox_src" -Recurse -Force
           Get-ChildItem "singbox_bin" | Select-Object Name, Length
           & ".\singbox_bin\sing-box.exe" version
 
@@ -119,7 +119,7 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq "tag") {
             $version = $env:GITHUB_REF_NAME -replace "^v", ""
           } else {
-            $version = "3.1.0"
+            $version = "3.4.0"
           }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Host "Building version $version"

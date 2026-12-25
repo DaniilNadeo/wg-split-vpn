@@ -1,4 +1,4 @@
-﻿name: Build macOS DMG
+name: Build macOS DMG
 
 on:
   push:
@@ -23,10 +23,10 @@ jobs:
         include:
           - arch: AppleSilicon
             runner: macos-latest
-            sb_arch: darwin-arm64
+            goarch: arm64
           - arch: Intel
             runner: macos-15-intel
-            sb_arch: darwin-amd64
+            goarch: amd64
 
     runs-on: ${{ matrix.runner }}
 
@@ -39,23 +39,34 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyobjc-framework-Cocoa
 
-      - name: Download latest sing-box for ${{ matrix.sb_arch }}
+      - name: Build slim sing-box for darwin-${{ matrix.goarch }} (with_gvisor,with_wireguard)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/SagerNet/sing-box/releases/latest \
-            | python3 -c "import sys, json; assets = json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].endswith('${{ matrix.sb_arch }}.tar.gz') and 'legacy' not in a['name']))")
-          echo "Downloading $URL"
-          curl -sL "$URL" -o sing-box.tar.gz
-          tar -xzf sing-box.tar.gz
-          SB_BIN=$(find . -maxdepth 2 -type f -name "sing-box" | head -n 1)
-          cp "$SB_BIN" ./sing-box
+          set -euo pipefail
+          TAG=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/SagerNet/sing-box/releases/latest             | python3 -c "import sys, json; print(json.load(sys.stdin)['tag_name'])")
+          VER="${TAG#v}"
+          echo "Building slim sing-box $TAG for darwin/${{ matrix.goarch }} (with_gvisor,with_wireguard)..."
+
+          git clone --depth 1 --branch "$TAG" https://github.com/SagerNet/sing-box.git singbox_src
+          (
+            cd singbox_src
+            GOOS=darwin GOARCH="${{ matrix.goarch }}" CGO_ENABLED=0               go build -v -trimpath -tags "with_gvisor,with_wireguard"               -ldflags "-X github.com/sagernet/sing-box/constant.Version=$VER -s -w -buildid="               -o ../sing-box ./cmd/sing-box
+          )
+          rm -rf singbox_src
           chmod +x ./sing-box
+          ls -lh ./sing-box
+          ./sing-box version
 
       - name: Generate macOS .icns icon
         run: |
@@ -63,15 +74,7 @@ jobs:
 
       - name: Build .app bundle with PyInstaller
         run: |
-          python -m PyInstaller --noconfirm --onedir --windowed \
-            --icon "app.icns" \
-            --name "WG Split VPN" \
-            --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn" \
-            --collect-all customtkinter \
-            --collect-all wg_split_vpn \
-            --add-binary "sing-box:." \
-            --add-data "app.icns:." \
-            app.py
+          python -m PyInstaller --noconfirm --onedir --windowed             --icon "app.icns"             --name "WG Split VPN"             --osx-bundle-identifier "com.daniilnadeo.wgsplitvpn"             --collect-all customtkinter             --collect-all wg_split_vpn             --add-binary "sing-box:."             --add-data "app.icns:."             app.py
           codesign --force --deep --sign - "dist/WG Split VPN.app"
 
       - name: Package DMG
